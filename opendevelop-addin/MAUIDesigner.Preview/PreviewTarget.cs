@@ -6,6 +6,7 @@ public enum PreviewPlatform
 {
     MacOSAppKit,
     IosSimulator,
+    AndroidEmulator,
 }
 
 /// <summary>Which way a device-shaped preview is oriented. macOS has no orientation.</summary>
@@ -15,23 +16,30 @@ public enum PreviewOrientation
     Landscape,
 }
 
-/// <summary>A preview choice: a platform, the simulator device when the platform is iOS, and the
-/// device orientation (portrait unless the user turned the device).</summary>
+/// <summary>A preview choice: a platform, the device it runs on (an iOS simulator device or an
+/// Android emulator AVD), and the orientation (portrait unless the user turned the device).</summary>
 public sealed record PreviewTarget(PreviewPlatform Platform, SimulatorDevice? Device = null,
-    PreviewOrientation Orientation = PreviewOrientation.Portrait)
+    PreviewOrientation Orientation = PreviewOrientation.Portrait, string? AndroidEmulator = null)
 {
     public static PreviewTarget MacOS { get; } = new(PreviewPlatform.MacOSAppKit);
 
     public static PreviewTarget ForDevice(SimulatorDevice device) => new(PreviewPlatform.IosSimulator, device);
 
-    /// <summary>Only a device has an orientation; the macOS window does not.</summary>
-    public bool SupportsOrientation => Platform == PreviewPlatform.IosSimulator;
+    public static PreviewTarget ForEmulator(string avdName) =>
+        new(PreviewPlatform.AndroidEmulator, AndroidEmulator: avdName);
 
-    /// <summary>Stable key for remembering the choice: "mac", "ios:&lt;udid&gt;" or
-    /// "ios:&lt;udid&gt;:landscape" (portrait is the default and is not spelled out).</summary>
-    public string Key => Platform == PreviewPlatform.MacOSAppKit
-        ? "mac"
-        : "ios:" + Device!.Udid + (Orientation == PreviewOrientation.Landscape ? ":landscape" : "");
+    /// <summary>Only a device-shaped target has an orientation; the macOS window does not.</summary>
+    public bool SupportsOrientation => Platform != PreviewPlatform.MacOSAppKit;
+
+    /// <summary>Stable key for remembering the choice: "mac", "ios:&lt;udid&gt;",
+    /// "android:&lt;avd&gt;", each device form optionally followed by ":landscape" (portrait is
+    /// the default and is not spelled out).</summary>
+    public string Key => Platform switch
+    {
+        PreviewPlatform.MacOSAppKit => "mac",
+        PreviewPlatform.IosSimulator => "ios:" + Device!.Udid + (Orientation == PreviewOrientation.Landscape ? ":landscape" : ""),
+        _ => "android:" + AndroidEmulator + (Orientation == PreviewOrientation.Landscape ? ":landscape" : ""),
+    };
 
     public PreviewTarget WithOrientation(PreviewOrientation orientation) => this with { Orientation = orientation };
 
@@ -39,7 +47,12 @@ public sealed record PreviewTarget(PreviewPlatform Platform, SimulatorDevice? De
         ? PreviewOrientation.Portrait
         : PreviewOrientation.Landscape);
 
-    public string DisplayName => Platform == PreviewPlatform.MacOSAppKit ? "macOS (AppKit)" : Device!.DisplayName;
+    public string DisplayName => Platform switch
+    {
+        PreviewPlatform.MacOSAppKit => "macOS (AppKit)",
+        PreviewPlatform.IosSimulator => Device!.DisplayName,
+        _ => AndroidEmulator + " — Android emulator",
+    };
 
     /// <summary>The picker binds its items straight to this type; a record's default ToString would
     /// print the whole object graph.</summary>
@@ -55,22 +68,40 @@ public sealed record PreviewTarget(PreviewPlatform Platform, SimulatorDevice? De
             return false;
         if (string.Equals(key, "mac", StringComparison.OrdinalIgnoreCase))
             return true;
-        const string IosPrefix = "ios:";
-        if (key.StartsWith(IosPrefix, StringComparison.OrdinalIgnoreCase) && key.Length > IosPrefix.Length)
+        string android = ParsePrefixed(key, "android:", PreviewPlatform.AndroidEmulator, ref platform, ref orientation);
+        if (android.Length > 0)
         {
-            platform = PreviewPlatform.IosSimulator;
-            string rest = key[IosPrefix.Length..].Trim();
-            const string LandscapeSuffix = ":landscape";
-            if (rest.EndsWith(LandscapeSuffix, StringComparison.OrdinalIgnoreCase))
-            {
-                orientation = PreviewOrientation.Landscape;
-                rest = rest[..^LandscapeSuffix.Length];
-            }
-            udid = rest;
-            return udid.Length > 0;
+            udid = android;
+            return true;
+        }
+
+        string ios = ParsePrefixed(key, "ios:", PreviewPlatform.IosSimulator, ref platform, ref orientation);
+        if (ios.Length > 0)
+        {
+            udid = ios;
+            return true;
         }
 
         return false;
+    }
+
+    static string ParsePrefixed(string key, string prefix, PreviewPlatform value,
+        ref PreviewPlatform platform, ref PreviewOrientation orientation)
+    {
+        if (!key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || key.Length <= prefix.Length)
+            return "";
+        string rest = key[prefix.Length..].Trim();
+        const string LandscapeSuffix = ":landscape";
+        if (rest.EndsWith(LandscapeSuffix, StringComparison.OrdinalIgnoreCase))
+        {
+            orientation = PreviewOrientation.Landscape;
+            rest = rest[..^LandscapeSuffix.Length];
+        }
+
+        if (rest.Length == 0)
+            return "";
+        platform = value;
+        return rest;
     }
 
     public static bool TryParseKey(string? key, out PreviewPlatform platform, out string? udid) =>

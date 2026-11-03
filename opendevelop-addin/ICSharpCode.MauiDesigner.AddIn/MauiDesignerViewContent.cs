@@ -45,6 +45,9 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
     /// <summary>The native rendering child on iOS: a UIKit app installed and launched in the iOS
     /// Simulator by this addin via <c>xcrun simctl</c> (see MauiIosSimulatorSurfaceHostClient).</summary>
     public const string NativeIosHostExecutable = "MAUIDesigner.Host.iOS.app";
+    /// <summary>The native rendering child for Android: an APK installed and started in a running
+    /// emulator by this addin via <c>adb</c> (see MauiAndroidEmulatorSurfaceHostClient).</summary>
+    public const string NativeAndroidHostApk = "MAUIDesigner.Host.Android.apk";
     /// <summary>The UI-free DDP child: the document round trip without a frame, used where no
     /// native renderer is deployed (Windows, until its WinUI host exists).</summary>
     public const string ModelHostFileName = "MAUIDesigner.Ddp.Host.dll";
@@ -237,7 +240,9 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
             {
                 PreviewTargetSource.Remembered => "remembered for this project",
                 PreviewTargetSource.ExplicitSession => "session override",
-                _ => iosPreviewAvailable ? "project targets iOS" : previewNote ?? "project does not target iOS",
+                _ => iosPreviewAvailable || androidPreviewAvailable
+                    ? "the project targets a mobile platform"
+                    : previewNote ?? "the project targets neither iOS nor Android",
             };
             previewCombo.ToolTip = "Preview target (" + reason + "): " + previewTarget.DisplayName;
             SyncOrientationButton();
@@ -266,20 +271,26 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         projectFile = project?.FileName.ToString() ?? ProjectFiles.FindAbove(PrimaryFileName.ToString());
         projectTargetFrameworks = MauiProjectPreview.ReadTargetFrameworksFromFile(projectFile);
         var projectSupportsIos = MauiProjectPreview.SupportsIos(projectTargetFrameworks);
+        var projectSupportsAndroid = MauiProjectPreview.SupportsAndroid(projectTargetFrameworks);
         simulatorDevices = projectSupportsIos && OperatingSystem.IsMacOS() ? SimulatorDevices.Query() : [];
         iosPreviewAvailable = projectSupportsIos && simulatorDevices.Any(d => d.CanPreview);
-        previewNote = !projectSupportsIos
+        androidEmulators = projectSupportsAndroid ? AndroidEmulators.Query() : [];
+        androidPreviewAvailable = projectSupportsAndroid && androidEmulators.Count > 0;
+        previewNote = !projectSupportsIos && !projectSupportsAndroid
             ? (projectFile == null
-                ? "the XAML file has no project; iOS preview needs a project targeting iOS"
-                : "the project does not target iOS")
-            : !OperatingSystem.IsMacOS()
-                ? "iOS preview needs macOS with Xcode"
-                : iosPreviewAvailable
-                    ? null
-                    : "no iPhone or iPad simulator is installed";
+                ? "the XAML file has no project; iOS and Android previews need a project targeting them"
+                : "the project targets neither iOS nor Android")
+            : iosPreviewAvailable || androidPreviewAvailable
+                ? null
+                : projectSupportsIos && !androidPreviewAvailable && projectSupportsAndroid
+                    ? "no iPhone/iPad simulator and no Android emulator is installed"
+                    : projectSupportsIos
+                        ? "no iPhone or iPad simulator is installed"
+                        : "no Android emulator is installed (create one with avdmanager)";
 
         var remembered = ReadRememberedPreviewTarget(projectFile);
-        previewTarget = PreviewTargetPolicy.Resolve(remembered, iosPreviewAvailable, simulatorDevices, out var source);
+        previewTarget = PreviewTargetPolicy.Resolve(
+            remembered, iosPreviewAvailable, androidPreviewAvailable, simulatorDevices, androidEmulators, out var source);
         previewTargetSource = source;
         SyncPreviewCombo();
         Report("Preview target: " + previewTarget.DisplayName
@@ -294,13 +305,18 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
 
     public PreviewTargetSource PreviewTargetSource => previewTargetSource;
 
-    /// <summary>"mac" / "ios": the design host kind (the shape DevFlow and the tests use).</summary>
-    public string DesignTarget =>
-        previewTarget.Platform == PreviewPlatform.IosSimulator ? TargetIos : TargetMac;
+    /// <summary>"mac" / "ios" / "android": the design host kind (the shape DevFlow and the tests use).</summary>
+    public string DesignTarget => previewTarget.Platform switch
+    {
+        PreviewPlatform.IosSimulator => TargetIos,
+        PreviewPlatform.AndroidEmulator => TargetAndroid,
+        _ => TargetMac,
+    };
 
-    /// <summary>What the picker offers: macOS always, iOS devices only when the project allows.</summary>
+    /// <summary>What the picker offers: macOS always, iOS devices and Android emulators only
+    /// when the project targets them.</summary>
     public IReadOnlyList<PreviewTarget> AvailablePreviewTargets =>
-        PreviewTargetPolicy.Available(iosPreviewAvailable, simulatorDevices);
+        PreviewTargetPolicy.Available(iosPreviewAvailable, androidPreviewAvailable, simulatorDevices, androidEmulators);
 
     /// <summary>Why iOS preview is or is not offered (null when it is).</summary>
     public string? PreviewNote => previewNote;
@@ -315,11 +331,15 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
 
     public IReadOnlyList<string> ProjectTargetFrameworks => projectTargetFrameworks;
 
-    /// <summary>The design host kind constants: "mac" = AppKit child, "ios" = UIKit child.</summary>
+    /// <summary>The design host kind constants: "mac" = AppKit child, "ios" = UIKit child,
+    /// "android" = the Material child in an emulator.</summary>
     public const string TargetMac = "mac";
 
     /// <summary><see cref="TargetMac"/> / <see cref="TargetIos"/></summary>
     public const string TargetIos = "ios";
+
+    /// <summary>The Android emulator child.</summary>
+    public const string TargetAndroid = "android";
 
     // Preview target state. The project's target frameworks gate the choices; the picker's pick
     // is remembered per project (user settings, keyed by the project file path).
@@ -328,7 +348,9 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
     string? projectFile;
     IReadOnlyList<string> projectTargetFrameworks = [];
     IReadOnlyList<SimulatorDevice> simulatorDevices = [];
+    IReadOnlyList<string> androidEmulators = [];
     bool iosPreviewAvailable;
+    bool androidPreviewAvailable;
     string? previewNote;
     bool previewTargetInitialized;
     bool deviceSizeApplied;
@@ -430,9 +452,9 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
             }
 
             Apply(state, fromDesigner: false);
-            if (state.Accepted && !deviceSizeApplied && previewTarget.Platform == PreviewPlatform.IosSimulator)
+            if (state.Accepted && !deviceSizeApplied && previewTarget.SupportsOrientation)
             {
-                // Once per connection: the simulator's own screen is the canvas size.
+                // Once per connection: the device's own screen is the canvas size.
                 deviceSizeApplied = true;
                 await ApplyDeviceMetricsAsync();
             }
@@ -453,12 +475,15 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
     async Task ConnectAsync()
     {
         var isIos = previewTarget.Platform == PreviewPlatform.IosSimulator;
-        var hostDll = LocateHostFor(isIos ? TargetIos : TargetMac)
+        var isAndroid = previewTarget.Platform == PreviewPlatform.AndroidEmulator;
+        var hostDll = LocateHostFor(isIos ? TargetIos : isAndroid ? TargetAndroid : TargetMac)
             ?? throw new FileNotFoundException(
                 isIos
                     ? "The iOS MAUI design host is not installed next to the addin (expected Host/" + NativeIosHostExecutable + ")."
-                    : "The MAUI design host is not installed next to the addin (expected Host/"
-                        + NativeMacHostExecutable + " or Host/" + ModelHostFileName + ").");
+                    : isAndroid
+                        ? "The Android MAUI design host is not installed next to the addin (expected Host/" + NativeAndroidHostApk + ")."
+                        : "The MAUI design host is not installed next to the addin (expected Host/"
+                            + NativeMacHostExecutable + " or Host/" + ModelHostFileName + ").");
         Report("Starting design host " + hostDll);
         IDesignHostClient started;
         if (isIos)
@@ -470,6 +495,13 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
             var ios = await MauiIosSimulatorSurfaceHostClient.StartAsync(
                 hostDll, PrimaryFileName.ToString(), previewTarget.Device?.Udid);
             started = ios;
+        }
+        else if (isAndroid)
+        {
+            surface.SetLoading(true, "Starting " + previewTarget.DisplayName + "…");
+            var droid = await MauiAndroidEmulatorSurfaceHostClient.StartAsync(
+                hostDll, PrimaryFileName.ToString(), previewTarget.AndroidEmulator);
+            started = droid;
         }
         else
         {
@@ -489,6 +521,8 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
             macClient.OutputLineReceived += line => Report("[host] " + line);
         else if (started is MauiIosSimulatorSurfaceHostClient iosClient)
             iosClient.OutputLineReceived += line => Report("[ios host] " + line);
+        else if (started is MauiAndroidEmulatorSurfaceHostClient droidClient)
+            droidClient.OutputLineReceived += line => Report("[android host] " + line);
         started.HostExited += (_, _) => SD.MainThread.InvokeAsyncAndForget(() => OnHostExited(started));
         Report($"Design host ready (pid {started.ProcessId}).");
         client = started;
@@ -582,28 +616,48 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         return SessionState;
     }
 
-    /// <summary>DevFlow/string form: "mac", "ios" (a device from the project's default), or
-    /// "ios:&lt;udid&gt;" for a specific simulator. Session-only, never remembered.</summary>
+    /// <summary>DevFlow/string form: "mac", "ios"/"ios:&lt;udid&gt;" for a simulator, or
+    /// "android"/"android:&lt;avd&gt;" for an emulator. Session-only, never remembered.</summary>
     public async Task<DesignerSessionState?> SwitchDesignTargetAsync(string target)
     {
         EnsurePreviewTargetInitialized();
 
-        if (!PreviewTarget.TryParseKey(target, out var platform, out var udid))
+        if (!PreviewTarget.TryParseKey(target, out var platform, out var identity))
         {
             var name = target?.Trim().ToLowerInvariant();
-            platform = name is "ios" or "iphone" or "simulator" or "ios-simulator"
-                ? PreviewPlatform.IosSimulator
-                : PreviewPlatform.MacOSAppKit;
+            platform = name switch
+            {
+                "ios" or "iphone" or "simulator" or "ios-simulator" => PreviewPlatform.IosSimulator,
+                "android" or "emulator" or "droid" => PreviewPlatform.AndroidEmulator,
+                _ => PreviewPlatform.MacOSAppKit,
+            };
         }
 
         if (platform == PreviewPlatform.MacOSAppKit)
             return await SwitchPreviewTargetAsync(PreviewTarget.MacOS, remember: false);
 
-        var device = udid == null
+        if (platform == PreviewPlatform.AndroidEmulator)
+        {
+            var avd = identity == null
+                ? null
+                : androidEmulators.FirstOrDefault(e => string.Equals(e, identity, StringComparison.OrdinalIgnoreCase));
+            avd ??= androidPreviewAvailable ? androidEmulators.FirstOrDefault() : null;
+            if (avd == null)
+            {
+                LastError = "No Android emulator preview is available for this document"
+                    + (previewNote == null ? "." : ": " + previewNote + ".");
+                Report(LastError);
+                return SessionState;
+            }
+
+            return await SwitchPreviewTargetAsync(PreviewTarget.ForEmulator(avd), remember: false);
+        }
+
+        var device = identity == null
             ? null
             : simulatorDevices.FirstOrDefault(d =>
-                d.CanPreview && string.Equals(d.Udid, udid, StringComparison.OrdinalIgnoreCase));
-        device ??= PreviewTargetPolicy.ProjectDefault(iosPreviewAvailable, simulatorDevices).Device;
+                d.CanPreview && string.Equals(d.Udid, identity, StringComparison.OrdinalIgnoreCase));
+        device ??= PreviewTargetPolicy.ProjectDefault(iosPreviewAvailable, androidPreviewAvailable, simulatorDevices, androidEmulators).Device;
         if (device == null)
         {
             LastError = "No iOS simulator preview is available for this document"
@@ -691,11 +745,17 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
     /// picking an iPhone previews that iPhone's exact surface instead of the generic phone preset.</summary>
     async Task ApplyDeviceMetricsAsync()
     {
-        if (client is not MauiIosSimulatorSurfaceHostClient ios)
+        Task<(double Width, double Height, double Scale)?>? metrics = client switch
+        {
+            MauiIosSimulatorSurfaceHostClient ios => ios.GetDeviceMetricsAsync(),
+            MauiAndroidEmulatorSurfaceHostClient droid => droid.GetDeviceMetricsAsync(),
+            _ => null,
+        };
+        if (metrics == null)
             return;
         try
         {
-            if (await ios.GetDeviceMetricsAsync() is not { } size)
+            if (await metrics is not { } size)
                 return;
             deviceMetrics = size;
             var width = OrientedWidth(size);
@@ -724,6 +784,12 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
             var ios = Path.Combine(addinDirectory, "Host", NativeIosHostExecutable);
             // simctl expects the bundle (the directory); the inner executable check is the client's job.
             return Directory.Exists(ios) ? ios : null;
+        }
+
+        if (target == TargetAndroid)
+        {
+            var apk = Path.Combine(addinDirectory, "Host", NativeAndroidHostApk);
+            return File.Exists(apk) ? apk : null;
         }
 
         var candidates = OperatingSystem.IsMacOS()

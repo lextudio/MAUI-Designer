@@ -65,6 +65,7 @@
     <MauiModelHostOutput Condition="'$(MauiModelHostOutput)' == ''">$(MauiDesignHostRoot)MAUIDesigner.Ddp.Host/bin/$(Configuration)/net10.0/</MauiModelHostOutput>
     <MauiNativeMacHostBundle Condition="'$(MauiNativeMacHostBundle)' == ''">$(MauiDesignHostRoot)MAUIDesigner.Host/bin/$(Configuration)/net10.0-macos/$(_MauiRid)/MAUIDesigner.Host.app</MauiNativeMacHostBundle>
     <MauiNativeIosHostBundle Condition="'$(MauiNativeIosHostBundle)' == ''">$(MauiDesignHostRoot)MAUIDesigner.Host.iOS/bin/$(Configuration)/net10.0-ios/iossimulator-arm64/MAUIDesigner.Host.iOS.app</MauiNativeIosHostBundle>
+    <MauiNativeAndroidHostApk Condition="'$(MauiNativeAndroidHostApk)' == ''">$(MauiDesignHostRoot)MAUIDesigner.Host.Android/bin/$(Configuration)/net10.0-android/com.lextudio.mauidesigner.host.android-Signed.apk</MauiNativeAndroidHostApk>
   </PropertyGroup>
 
   <!-- The MAUI XAML language server (maui-xaml-ls), bundled next to the addin under LanguageServer/
@@ -101,6 +102,11 @@
     <RemoveDir Condition="$([MSBuild]::IsOSPlatform('OSX')) And Exists('$(MauiNativeIosHostBundle)')" Directories="$(OutputPath)Host/MAUIDesigner.Host.iOS.app" />
     <Exec Condition="$([MSBuild]::IsOSPlatform('OSX')) And Exists('$(MauiNativeIosHostBundle)')"
           Command="ditto &quot;$(MauiNativeIosHostBundle)&quot; &quot;$(OutputPath)Host/MAUIDesigner.Host.iOS.app&quot;" />
+
+    <Warning Condition="!Exists('$(MauiNativeAndroidHostApk)')"
+             Text="The Android MAUI design host is not built ($(MauiNativeAndroidHostApk)); build ../maui-designer-native/MAUIDesigner.Host.Android first to bundle it." />
+    <Copy Condition="Exists('$(MauiNativeAndroidHostApk)')"
+          SourceFiles="$(MauiNativeAndroidHostApk)" DestinationFiles="$(OutputPath)Host/MAUIDesigner.Host.Android.apk" SkipUnchangedFiles="true" />
   </Target>
 
 

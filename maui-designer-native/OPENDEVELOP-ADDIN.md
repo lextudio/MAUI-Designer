@@ -29,6 +29,32 @@ existing WinUI implementation, and macOS uses the MAUI Labs AppKit implementatio
 document model, DDP service/client, geometry, XAML round trip, and their tests remain below
 both hosts at `net10.0`.
 
+### 2a-ter. Android emulator host (2026-11-03)
+
+`maui-designer-native/MAUIDesigner.Host.Android/` is a `net10.0-android` Material app using the
+official Android handlers, launched in a running emulator by the addin:
+`adb install -r` → `adb shell am start -n <pkg>/<activity> --es port N --es token T` → the child
+connects back over `adb reverse tcp:N tcp:N`. The app reads the port/token from its launch intent
+(the Android equivalent of the iOS NSProcessInfo arguments) and renders offscreen into a
+`Bitmap(ARGB_8888)`, converted to premultiplied BGRA32 for the shared canvas; the page is also
+shown in the emulator at the design's pixel size.
+
+Three Android-specific constraints, all discovered by probe and now handled in the project:
+
+- **Fast Deployment**: a Debug APK normally expects the IDE to push assemblies; this child is
+  installed by plain `adb install`, so `EmbedAssembliesIntoApk=true` makes every configuration
+  self-contained (the Debug APK is ~88 MB).
+- **INTERNET permission**: a Release APK carries none, and without it the loopback connection
+  fails with "Permission denied". The project declares `[assembly: UsesPermission]`.
+- **JDK**: the Android build's manifest merger needs Java 17 (class file 61); the .NET Android SDK
+  ignores newer JDKs here and otherwise picks an 11 that fails. A JDK 17 in
+  `~/Library/Java/JavaVirtualMachines` is found automatically.
+
+The preview picker gains Android entries when the project's `TargetFrameworks` contain `-android`
+and `emulator -list-avds` lists AVDs; orientation works the same way as on iOS (a re-render at
+swapped dimensions). AVDs are read by `MAUIDesigner.Preview.AndroidEmulators`, which also locates
+`adb`/`emulator` from `ANDROID_HOME`/`ANDROID_SDK_ROOT` or the platform default SDK directory.
+
 ### 2a-bis. iOS Simulator host (2026-11-03)
 
 A third native child joined the same DDP seam: `maui-designer-native/MAUIDesigner.Host.iOS/`,
@@ -435,6 +461,8 @@ dotnet test maui-designer-native/MAUIDesigner.Ddp.Tests/MAUIDesigner.Ddp.Tests.c
 dotnet test maui-designer-native/MAUIDesigner.Ddp.Host.Tests/MAUIDesigner.Ddp.Host.Tests.csproj   # spawns the real children
 dotnet build maui-designer-native/ICSharpCode.MauiDesigner.AddIn/ICSharpCode.MauiDesigner.AddIn.csproj
 dotnet build maui-designer-native/MAUIDesigner.Host.iOS/MAUIDesigner.Host.iOS.csproj -c Debug -r iossimulator-arm64
+# Android needs the android workload, JDK 17 on the SDK search path, and a running emulator.
+dotnet build maui-designer-native/MAUIDesigner.Host.Android/MAUIDesigner.Host.Android.csproj -c Debug
 ```
 
 The addin builds into **its own** `ICSharpCode.MauiDesigner.AddIn/bin/<Configuration>/` (with the
@@ -463,6 +491,23 @@ The addin project needs `SDKROOT` pointed at a real SDK on this machine (the CLT
 linker otherwise fails).
 
 ## 9. Progress log
+
+### 2026-11-03 — Android emulator child lands
+
+- `MAUIDesigner.Host.Android` (net10.0-android, UseMaui=false, official Android handlers): the
+  renderer measures/lays out the platform view in pixels, draws it into an ARGB_8888 bitmap and
+  converts it to premultiplied BGRA32; `design/device-metrics` reports the emulator's own
+  density/screen size, so the canvas matches the device and orientation swaps the dimensions.
+  The page is also added over the activity's content at the design's pixel size.
+- Addin side: `MauiAndroidEmulatorSurfaceHostClient` (adb discovery, install, a launch/watch shell
+  script that sets the reverse, starts the activity and waits for the app to exit, plus a logcat
+  pump for the Output pad), preview-policy support for Android AVDs (picker entries + remembered
+  keys `android:<avd>[:landscape]`), VS2026 `Android` icon geometry, and bundling of the ~88 MB
+  APK into `Host/`.
+- Verified end to end on this machine: the emulator child connects over adb reverse, renders the
+  same document (frame 1024x2216 at 2.625x for a 390x844 canvas), the orientation toggle swaps the
+  frame, and switching back to macOS preserves the document. New integration test
+  `MauiPage_SwitchesToAndroidEmulator_AndBack`; full class now 3/3 (macOS, iOS, Android).
 
 ### 2026-11-03 — Preview targets: project-derived availability, remembered choice
 

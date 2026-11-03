@@ -22,6 +22,11 @@
   </Target>
 
   <ItemGroup>
+    <!-- The device/AVD discovery the skip conditions use. -->
+    <ProjectReference Include="..\MAUIDesigner.Preview\MAUIDesigner.Preview.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="xunit.v3" Version="3.2.1" />
     <!-- OpenDevelop's own fixture: launch, DevFlow client, solution/project helpers. -->
     <Compile Include="$(OpenDevelopRoot)tests/OpenDevelop.IntegrationTests/OpenDevelopAppFixture.cs" Link="OpenDevelopAppFixture.cs" />

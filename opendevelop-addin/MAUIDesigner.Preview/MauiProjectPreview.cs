@@ -47,6 +47,10 @@ public static class MauiProjectPreview
             tfm.Contains("-ios", StringComparison.OrdinalIgnoreCase)
             || tfm.Contains("-maccatalyst", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>Whether the project targets Android (the Android child host's requirement).</summary>
+    public static bool SupportsAndroid(IReadOnlyList<string> targetFrameworks) =>
+        targetFrameworks.Any(tfm => tfm.Contains("-android", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>Reads a project file from disk; returns an empty list when it cannot be read.</summary>
     public static IReadOnlyList<string> ReadTargetFrameworksFromFile(string? projectPath)
     {

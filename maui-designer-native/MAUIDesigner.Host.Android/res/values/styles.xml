@@ -1,0 +1,5 @@
+<resources>
+  <!-- MauiAppCompatActivity derives from AppCompatActivity, which requires an AppCompat theme.
+       UseMaui=false means the MAUI SDK does not generate one, so the child brings its own. -->
+  <style name="DesignerTheme" parent="Theme.AppCompat.Light.NoActionBar" />
+</resources>

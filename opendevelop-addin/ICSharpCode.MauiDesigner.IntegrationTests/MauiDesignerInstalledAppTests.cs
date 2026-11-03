@@ -225,6 +225,96 @@ public sealed class MauiDesignerInstalledAppTests
         }
     }
 
+    static bool AndroidEmulatorAvailable()
+    {
+        if (!OperatingSystem.IsMacOS())
+            return false;
+        string? adb = MAUIDesigner.Preview.AndroidEmulators.LocateAdb();
+        if (adb == null)
+            return false;
+        try
+        {
+            var startInfo = new System.Diagnostics.ProcessStartInfo(adb, "devices")
+            {
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+            };
+            using var process = System.Diagnostics.Process.Start(startInfo);
+            string output = process?.StandardOutput.ReadToEnd() ?? "";
+            process?.WaitForExit();
+            return output.Split('\n').Any(line => line.EndsWith("\tdevice", StringComparison.Ordinal));
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    static void SkipUnlessAndroidRunnable()
+    {
+        SkipUnlessRunnable();
+        if (!AndroidEmulatorAvailable())
+            Assert.Skip("No Android emulator is attached (`adb devices`); start one with `emulator -avd <name>`.");
+    }
+
+    [Fact]
+    public async Task MauiPage_SwitchesToAndroidEmulator_AndBack()
+    {
+        SkipUnlessAndroidRunnable();
+        using var child = await StartAddinHostAsync();
+        var directory = Path.Combine(Path.GetTempPath(), "opendevelop-maui-android-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var projectPath = Path.Combine(directory, "MauiAndroidJourney.csproj");
+        var pagePath = Path.Combine(directory, "MainPage.xaml");
+        // Android-only on purpose: the project's target frameworks decide the default preview.
+        File.WriteAllText(projectPath, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFrameworks>net10.0-android</TargetFrameworks><UseMaui>true</UseMaui></PropertyGroup></Project>");
+        File.WriteAllText(pagePath, PageXaml);
+        try
+        {
+            AssertOk(await child.InvokeAsync("od.open-solution", projectPath), "open solution");
+            Assert.True((await child.InvokeAsync("od.open-file", pagePath)).GetProperty("opened").GetBoolean());
+            AssertOk(await child.InvokeAsync("od.activate-secondary-view", pagePath, ViewType), "activate MAUI design view");
+
+            var status = await child.InvokeAsync("od.maui-designer.status");
+            AssertOk(status, "open");
+            Assert.True(status.GetProperty("surface").GetProperty("hasRender").GetBoolean(), status.ToString());
+            Assert.Equal("android", status.GetProperty("designTarget").GetString());
+            var preview = status.GetProperty("preview");
+            Assert.Equal("ProjectDefault", preview.GetProperty("source").GetString());
+            Assert.StartsWith("android:", preview.GetProperty("key").GetString());
+            Assert.Contains(preview.GetProperty("available").EnumerateArray(),
+                entry => entry.GetProperty("key").GetString()!.StartsWith("android:"));
+
+            var tree = status.GetProperty("tree");
+            var title = Bounds(Node(tree, "Title"));
+            var go = Bounds(Node(tree, "Go"));
+            Assert.True(title.W > 0 && title.H > 0 && go.W > 0 && go.H > 0, status.ToString());
+
+            // Orientation is a re-render at swapped dimensions, like the iOS device.
+            var landscape = await child.InvokeAsync("od.maui-designer.orientation", "landscape");
+            AssertOk(landscape, "landscape");
+            Assert.Equal("Landscape", landscape.GetProperty("preview").GetProperty("orientation").GetString());
+            var landscapeFrame = landscape.GetProperty("frame");
+            Assert.True(landscapeFrame.GetProperty("Width").GetInt32() > landscapeFrame.GetProperty("Height").GetInt32(),
+                landscape.ToString());
+            var portrait = await child.InvokeAsync("od.maui-designer.orientation", "portrait");
+            AssertOk(portrait, "portrait");
+            Assert.True(portrait.GetProperty("frame").GetProperty("Height").GetInt32()
+                > portrait.GetProperty("frame").GetProperty("Width").GetInt32(), portrait.ToString());
+
+            var mac = await child.InvokeAsync("od.maui-designer.target", "macos");
+            AssertOk(mac, "switch back to macOS");
+            Assert.Equal("mac", mac.GetProperty("designTarget").GetString());
+            Assert.Equal("ExplicitSession", mac.GetProperty("preview").GetProperty("source").GetString());
+        }
+        finally
+        {
+            try { await child.InvokeAsync("od.close-all-document-views"); } catch (Exception) { }
+            try { await _app.InvokeAsync("od.stop-project"); } catch (Exception) { }
+            try { Directory.Delete(directory, recursive: true); } catch (Exception) { }
+        }
+    }
+
     [Fact]
     public async Task MauiPage_SelectEditInsertMoveUndoDeleteAndSave_ThroughTheDesigner()
     {

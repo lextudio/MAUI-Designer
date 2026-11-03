@@ -9,4 +9,5 @@
   <Project Path="MAUIDesigner.Ddp.Host.Tests/MAUIDesigner.Ddp.Host.Tests.csproj" />
   <Project Path="MAUIDesigner.Host/MAUIDesigner.Host.csproj" />
   <Project Path="MAUIDesigner.Host.iOS/MAUIDesigner.Host.iOS.csproj" />
+  <Project Path="MAUIDesigner.Host.Android/MAUIDesigner.Host.Android.csproj" />
 </Solution>

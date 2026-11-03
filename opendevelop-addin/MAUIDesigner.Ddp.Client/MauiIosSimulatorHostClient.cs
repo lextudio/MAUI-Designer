@@ -231,7 +231,7 @@ public sealed class MauiIosSimulatorSurfaceHostClient : IDesignHostClient,
         var devices = SimulatorDevices.Query();
         if (!string.IsNullOrWhiteSpace(overrideUdid))
             return overrideUdid;
-        var target = PreviewTargetPolicy.ProjectDefault(iosAvailable: true, devices);
+        var target = PreviewTargetPolicy.ProjectDefault(iosAvailable: true, androidAvailable: false, devices, []);
         return target.Device?.Udid
             ?? throw new InvalidOperationException("No iPhone or iPad simulator is available. Install one with Xcode's Settings > Components.");
     }
