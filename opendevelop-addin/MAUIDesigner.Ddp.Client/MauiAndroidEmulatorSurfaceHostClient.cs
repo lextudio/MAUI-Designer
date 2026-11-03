@@ -373,6 +373,7 @@ public sealed class MauiAndroidEmulatorSurfaceHostClient : IDesignHostClient,
                 done
                 if [ -z "$PID" ]; then echo "MAUIDesigner.Host.Android: not running" >&2; exit 1; fi
                 $ADB -s $S shell "while [ -d /proc/$PID ]; do sleep 2; done"
+                $ADB -s $S reverse --remove tcp:{port} >/dev/null 2>&1 || true
                 """;
             File.WriteAllText(scriptPath, script.Replace("\r\n", "\n"));
             return scriptPath;
