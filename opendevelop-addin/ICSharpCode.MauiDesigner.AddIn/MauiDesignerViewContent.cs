@@ -7,6 +7,8 @@ using System.Windows.Input;
 using ICSharpCode.Core;
 using ICSharpCode.SharpDevelop;
 using ICSharpCode.SharpDevelop.Designer;
+using ICSharpCode.SharpDevelop.Designer.Devices;
+using ICSharpCode.SharpDevelop.Designer.Presentation;
 using ICSharpCode.SharpDevelop.Designer.Remote;
 using ICSharpCode.SharpDevelop.Designer.Shell;
 using ICSharpCode.SharpDevelop.Designer.Surface;
@@ -102,8 +104,7 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         surface.BackendName = "MAUI";
         // What the MAUI host supports: no visual states, no component tray; the theme combo shows
         // once the host reports its themes (ShowThemes).
-        surface.Capabilities = DesignerCanvasCapabilities.All & ~DesignerCanvasCapabilities.VisualStates
-            & ~DesignerCanvasCapabilities.ComponentTray & ~DesignerCanvasCapabilities.Theme;
+        ApplySurfaceCapabilities();
         surface.DesignThemeRequested += (_, theme) => _ = SetThemeAsync(theme);
         surface.SizePresetRequested += (_, preset) =>
         {
@@ -138,21 +139,24 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         if (hostPanel != null)
             return hostPanel;
 
-        var combo = new ComboBox
+        var bar = new DevicePickerBar();
+        bar.DeviceChosen += (_, device) =>
         {
-            Width = 300,
-            Margin = new Thickness(6, 3, 0, 3),
-        };
-        combo.SelectionChanged += (_, _) =>
-        {
-            if (syncingPreviewCombo || SelectedTarget(combo) is not { } target)
+            if (TargetFor(device) is not { } target)
                 return;
-            if (target.Key == previewTarget.Key)
-                return;
-            // A picker change is a deliberate user choice: remember it for the project.
+            // A picker change is a deliberate user choice: remember it for the project and
+            // record the device among the recents.
+            devicePreferences = devicePreferences.NoteUsed(device.ModelKey);
+            DevicePreferencesStore.Save(devicePreferences);
             _ = SwitchPreviewTargetAsync(target, remember: true);
         };
-        previewCombo = combo;
+        bar.FavoriteToggled += (_, modelKey) =>
+        {
+            devicePreferences = devicePreferences.ToggleFavorite(modelKey);
+            DevicePreferencesStore.Save(devicePreferences);
+            SyncPreviewCombo();
+        };
+        previewBar = bar;
 
         // The orientation toggle mirrors the IDE's device toolbar: it only means something for a
         // simulator device, and it re-renders without restarting the child.
@@ -180,8 +184,7 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         frame.Unchecked += (_, _) => SetDeviceFrame(false);
         frameToggle = frame;
 
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
-        row.Children.Add(combo);
+        var row = bar.Panel;
         row.Children.Add(orientation);
         row.Children.Add(frame);
 
@@ -195,8 +198,16 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         return panel;
     }
 
-    static PreviewTarget? SelectedTarget(ComboBox combo) =>
-        (combo.SelectedItem as ComboBoxItem)?.Tag as PreviewTarget;
+    /// <summary>The canvas features this host supports. The generic Phone/Tablet/Desktop size presets
+    /// only make sense for the macOS window: a device target's size is the device's own screen.</summary>
+    void ApplySurfaceCapabilities()
+    {
+        var capabilities = DesignerCanvasCapabilities.All & ~DesignerCanvasCapabilities.VisualStates
+            & ~DesignerCanvasCapabilities.ComponentTray & ~DesignerCanvasCapabilities.Theme;
+        if (previewTarget.SupportsOrientation)
+            capabilities &= ~DesignerCanvasCapabilities.DesignSize;
+        surface.Capabilities = capabilities;
+    }
 
     void SetDeviceFrame(bool enabled)
     {
@@ -224,6 +235,7 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
             deviceChromeSource = "off";
         }
 
+        ApplySurfaceCapabilities();
         if (frameToggle != null)
             frameToggle.IsEnabled = previewTarget.Platform != PreviewPlatform.MacOSAppKit;
 
@@ -267,7 +279,7 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
             return;
         bool device = previewTarget.SupportsOrientation;
         orientationButton.IsEnabled = device;
-        orientationButton.Content = PreviewIcons.For(previewTarget.Platform, previewTarget.Orientation);
+        orientationButton.Content = DeviceIcons.For(DeviceFor(previewTarget).Platform, previewTarget.Orientation == PreviewOrientation.Landscape);
         orientationButton.ToolTip = device
             ? "Orientation: " + previewTarget.Orientation + ". Click for " + previewTarget.Toggled().Orientation + "."
             : "Orientation applies to simulator devices only.";
@@ -280,51 +292,67 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
     /// Called when capabilities are read and whenever the target changes, never per edit.</summary>
     void SyncPreviewCombo()
     {
-        if (previewCombo == null)
+        if (previewBar == null)
             return;
 
-        syncingPreviewCombo = true;
-        try
+        var reason = previewTargetSource switch
         {
-            previewCombo.Items.Clear();
-            foreach (var target in AvailablePreviewTargets)
+            PreviewTargetSource.Remembered => "remembered for this project",
+            PreviewTargetSource.ExplicitSession => "session override",
+            _ => iosPreviewAvailable || androidPreviewAvailable
+                ? "the project targets a mobile platform"
+                : previewNote ?? "the project targets neither iOS nor Android",
+        };
+        previewBar.Refresh(DeviceFor(previewTarget), VisibleDevices(), devicePreferences, UnavailableReasons,
+            "Preview target (" + reason + "): " + previewTarget.DisplayName);
+        SyncOrientationButton();
+    }
+
+    static SimulatorDevice ToSimulatorDevice(Device d) => new(
+        d.Id["ios:".Length..], d.Name, "iOS", d.RuntimeVersion, d.State == DeviceState.Booted ? "Booted" : "Shutdown");
+
+    /// <summary>The shared device behind a preview target.</summary>
+    Device DeviceFor(PreviewTarget target)
+    {
+        if (target.Platform == PreviewPlatform.MacOSAppKit)
+            return Device.Host;
+        string id = target.Platform == PreviewPlatform.IosSimulator
+            ? "ios:" + target.Device!.Udid
+            : "android:" + target.AndroidEmulator;
+        return sharedDevices.FirstOrDefault(d => d.Id == id)
+            ?? new Device(target.Platform == PreviewPlatform.IosSimulator ? DevicePlatform.IosSimulator : DevicePlatform.AndroidEmulator,
+                id, target.Platform == PreviewPlatform.IosSimulator ? target.Device!.Name : target.AndroidEmulator!,
+                target.Device is { IsIPad: true } ? DeviceFamily.Tablet : DeviceFamily.Phone,
+                target.Platform == PreviewPlatform.IosSimulator ? "iOS" : "Android API", target.Device?.RuntimeVersion ?? "");
+    }
+
+    /// <summary>The preview target for a device chosen in the picker; null when this view cannot preview it.</summary>
+    PreviewTarget? TargetFor(Device device) =>
+        AvailablePreviewTargets.FirstOrDefault(t => DeviceFor(t).Id == device.Id);
+
+    /// <summary>The devices this project can preview, as the picker lists them.</summary>
+    IReadOnlyList<Device> VisibleDevices() => AvailablePreviewTargets.Select(DeviceFor).ToArray();
+
+    /// <summary>Why a platform is not offered, one line each, for the picker's Unavailable section.</summary>
+    IReadOnlyList<string> UnavailableReasons
+    {
+        get
+        {
+            var reasons = new List<string>();
+            if (!iosPreviewAvailable)
             {
-                var label = new StackPanel { Orientation = Orientation.Horizontal };
-                label.Children.Add(PreviewIcons.For(target.Platform, target.Orientation));
-                label.Children.Add(new TextBlock
-                {
-                    Text = target.DisplayName,
-                    Margin = new Thickness(6, 0, 0, 0),
-                    VerticalAlignment = VerticalAlignment.Center,
-                });
-                previewCombo.Items.Add(new ComboBoxItem { Content = label, Tag = target });
+                reasons.Add(!OperatingSystem.IsMacOS() ? "iOS: simulators need macOS."
+                    : !MauiProjectPreview.SupportsIos(projectTargetFrameworks) ? "iOS: the project does not target iOS (add net10.0-ios to TargetFrameworks)."
+                    : "iOS: no iPhone or iPad simulator is installed (or all are hidden).");
             }
 
-            previewCombo.SelectedIndex = 0;
-            for (var index = 0; index < previewCombo.Items.Count; index++)
+            if (!androidPreviewAvailable)
             {
-                if (previewCombo.Items[index] is ComboBoxItem item
-                    && item.Tag is PreviewTarget candidate && candidate.Key == previewTarget.Key)
-                {
-                    previewCombo.SelectedIndex = index;
-                    break;
-                }
+                reasons.Add(!MauiProjectPreview.SupportsAndroid(projectTargetFrameworks) ? "Android: the project does not target Android (add net10.0-android to TargetFrameworks)."
+                    : "Android: no emulator is available (create one with avdmanager, or unhide it).");
             }
 
-            var reason = previewTargetSource switch
-            {
-                PreviewTargetSource.Remembered => "remembered for this project",
-                PreviewTargetSource.ExplicitSession => "session override",
-                _ => iosPreviewAvailable || androidPreviewAvailable
-                    ? "the project targets a mobile platform"
-                    : previewNote ?? "the project targets neither iOS nor Android",
-            };
-            previewCombo.ToolTip = "Preview target (" + reason + "): " + previewTarget.DisplayName;
-            SyncOrientationButton();
-        }
-        finally
-        {
-            syncingPreviewCombo = false;
+            return reasons;
         }
     }
 
@@ -347,9 +375,22 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         projectTargetFrameworks = MauiProjectPreview.ReadTargetFrameworksFromFile(projectFile);
         var projectSupportsIos = MauiProjectPreview.SupportsIos(projectTargetFrameworks);
         var projectSupportsAndroid = MauiProjectPreview.SupportsAndroid(projectTargetFrameworks);
-        simulatorDevices = projectSupportsIos && OperatingSystem.IsMacOS() ? SimulatorDevices.Query() : [];
+        devicePreferences = DevicePreferencesStore.Load();
+        // A hidden device is not selectable anywhere, so it never enters the lists.
+        // The machine's devices come from OpenDevelop's shared device service (the iOS Simulator
+        // and Android Device Manager providers); this add-in only decides which ones it can preview.
+        sharedDevices = DeviceService.Default.RefreshAsync().GetAwaiter().GetResult();
+        simulatorDevices = projectSupportsIos && OperatingSystem.IsMacOS()
+            ? sharedDevices.Where(d => d.Platform == DevicePlatform.IosSimulator && !devicePreferences.IsHidden(d))
+                .Select(ToSimulatorDevice).ToArray()
+            : [];
         iosPreviewAvailable = projectSupportsIos && simulatorDevices.Any(d => d.CanPreview);
-        androidEmulators = projectSupportsAndroid ? AndroidEmulators.Query() : [];
+        // Without the Android Device Manager add-in no provider is registered: list AVDs directly.
+        androidEmulators = !projectSupportsAndroid ? []
+            : DeviceService.Default.Providers.Any(p => p.Platform == DevicePlatform.AndroidEmulator)
+                ? sharedDevices.Where(d => d.Platform == DevicePlatform.AndroidEmulator && !devicePreferences.IsHidden(d))
+                    .Select(d => d.Name).ToArray()
+                : AndroidEmulators.Query().Where(e => !devicePreferences.Hidden.Contains("android:" + e)).ToArray();
         androidPreviewAvailable = projectSupportsAndroid && androidEmulators.Count > 0;
         previewNote = !projectSupportsIos && !projectSupportsAndroid
             ? (projectFile == null
@@ -367,6 +408,11 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         previewTarget = PreviewTargetPolicy.Resolve(
             remembered, iosPreviewAvailable, androidPreviewAvailable, simulatorDevices, androidEmulators, out var source);
         previewTargetSource = source;
+        if (!devicePreferences.HasFavorites)
+        {
+            devicePreferences = devicePreferences.WithDefaultFavorites(VisibleDevices());
+            DevicePreferencesStore.Save(devicePreferences);
+        }
         SyncPreviewCombo();
         ApplyDeviceChrome();
         Report("Preview target: " + previewTarget.DisplayName
@@ -434,14 +480,15 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
     // the current orientation, and what makes the orientation toggle a re-render instead of a restart.
     (double Width, double Height, double Scale)? deviceMetrics;
     System.Windows.FrameworkElement? hostPanel;
-    ComboBox? previewCombo;
+    DevicePickerBar? previewBar;
+    IReadOnlyList<Device> sharedDevices = [Device.Host];
+    DevicePreferences devicePreferences = DevicePreferences.Empty;
     Button? orientationButton;
     CheckBox? frameToggle;
     bool deviceFrameEnabled = true;
     string deviceChromeSource = "none";
     string currentTheme = "Light";
     readonly DeviceChromeProvider deviceChromeProvider = new();
-    bool syncingPreviewCombo;
 
     /// <summary>The last session state the child returned, or null before the first open.</summary>
     public DesignerSessionState? SessionState { get; private set; }
