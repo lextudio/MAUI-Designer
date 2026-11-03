@@ -6,7 +6,10 @@
   </Manifest>
   <Runtime>
     <Import assembly="$ICSharpCode.DesignerCanvas/ICSharpCode.DesignerCanvas.dll" />
-    <Import assembly="$ICSharpCode.DesignerCanvas/ICSharpCode.Designer.Presentation.dll" />
+    <!-- Host-provided, by assembly name: the addin SDK deliberately does not copy the host's own
+         assemblies into AddIns folders (OpenDevelop's other designers import it the same way).
+         A file-path import broke as soon as the canvas addin was rebuilt. -->
+    <Import assembly=":ICSharpCode.Designer.Presentation" />
     <Import assembly="ICSharpCode.MauiDesigner.dll" />
   </Runtime>
   <Path name="/SharpDevelop/Workbench/AutostartAfterWorkbenchInitialized">
