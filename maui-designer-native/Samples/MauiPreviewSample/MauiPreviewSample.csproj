@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Manual preview-test target: the designer reads TargetFrameworks from the owning project
+       (that is what gates the iOS and Android preview targets), and a MAUI page needs an owning
+       project at all. No UseMaui: this sample is never built, only designed. -->
+  <PropertyGroup>
+    <TargetFrameworks>net10.0-android;net10.0-ios</TargetFrameworks>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+</Project>

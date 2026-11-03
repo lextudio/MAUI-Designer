@@ -26,6 +26,13 @@ public interface IMauiDesignRenderer
     /// picks that device's real size, instead of keeping a table of device dimensions.
     /// </summary>
     MauiDeviceMetrics? DeviceMetrics => null;
+
+    /// <summary>
+    /// Screen corner radius in design units for the next frames; 0 (the default) keeps square
+    /// corners. The child applies it while composing the bitmap, where clipping is native, so the
+    /// IDE's canvas never has to clip the image (its compositor drops clipped images).
+    /// </summary>
+    double CornerRadius { get => 0; set { } }
 }
 
 /// <summary>A device's logical size in MAUI units and its pixel scale.</summary>

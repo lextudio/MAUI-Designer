@@ -168,9 +168,22 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         orientation.Click += (_, _) => _ = SetOrientationAsync(previewTarget.Toggled().Orientation);
         orientationButton = orientation;
 
+        var frame = new CheckBox
+        {
+            Content = "Frame",
+            IsChecked = deviceFrameEnabled,
+            Margin = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = "Draw the device body around the preview (screen silhouette from this machine's Xcode device definitions).",
+        };
+        frame.Checked += (_, _) => SetDeviceFrame(true);
+        frame.Unchecked += (_, _) => SetDeviceFrame(false);
+        frameToggle = frame;
+
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         row.Children.Add(combo);
         row.Children.Add(orientation);
+        row.Children.Add(frame);
 
         var panel = new DockPanel();
         DockPanel.SetDock(row, Dock.Top);
@@ -184,6 +197,68 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
 
     static PreviewTarget? SelectedTarget(ComboBox combo) =>
         (combo.SelectedItem as ComboBoxItem)?.Tag as PreviewTarget;
+
+    void SetDeviceFrame(bool enabled)
+    {
+        deviceFrameEnabled = enabled;
+        ApplyDeviceChrome();
+    }
+
+    /// <summary>
+    /// Hands the canvas the device body for the current target (null for macOS or when the user
+    /// turned the frame off). The chrome itself is built by <see cref="DeviceChromeProvider"/>.
+    /// </summary>
+    void ApplyDeviceChrome()
+    {
+        if (deviceFrameEnabled && previewTarget.Platform != PreviewPlatform.MacOSAppKit)
+        {
+            var (chrome, source) = deviceChromeProvider.For(previewTarget, currentTheme);
+            surface.DeviceChrome = chrome;
+            deviceChromeSource = chrome == null ? "none" : source;
+            if (chrome != null)
+                Report($"Device frame: {source} ({previewTarget.DisplayName}, {chrome.Kind}, {chrome.Notch}, radius {chrome.ScreenCornerRadius:0}, bezel {chrome.BezelThickness:0}).");
+        }
+        else
+        {
+            surface.DeviceChrome = null;
+            deviceChromeSource = "off";
+        }
+
+        if (frameToggle != null)
+            frameToggle.IsEnabled = previewTarget.Platform != PreviewPlatform.MacOSAppKit;
+
+        // The child rounds the screen while composing, so the corners are transparent over the body.
+        _ = ApplyCornerRadiusAsync();
+    }
+
+    /// <summary>Sends the current screen corner radius to a live mobile child (0 when the frame is
+    /// off, so corners are square and no hole shows over the canvas).</summary>
+    async Task ApplyCornerRadiusAsync()
+    {
+        double radius = deviceFrameEnabled && previewTarget.SupportsOrientation ? DeviceCornerRadius() : 0;
+        try
+        {
+            if (client is MauiIosSimulatorSurfaceHostClient ios)
+                await ios.SetCornerRadiusAsync(radius);
+            else if (client is MauiAndroidEmulatorSurfaceHostClient droid)
+                await droid.SetCornerRadiusAsync(radius);
+        }
+        catch (Exception exception)
+        {
+            Report("Could not set the screen corner radius: " + exception.GetBaseException().Message);
+        }
+    }
+
+    /// <summary>The screen corner radius for the current target, in design units (matches the
+    /// chrome the provider draws; the child uses it to round the composed frame).</summary>
+    double DeviceCornerRadius()
+    {
+        var (chrome, _) = deviceChromeProvider.For(previewTarget, currentTheme);
+        return chrome?.ScreenCornerRadius ?? 0;
+    }
+
+    /// <summary>What the canvas is drawing around the preview (for the status report).</summary>
+    public string DeviceChromeSource => deviceChromeSource;
 
     /// <summary>Re-labels the orientation button for the current target (disabled on macOS).</summary>
     void SyncOrientationButton()
@@ -293,6 +368,7 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
             remembered, iosPreviewAvailable, androidPreviewAvailable, simulatorDevices, androidEmulators, out var source);
         previewTargetSource = source;
         SyncPreviewCombo();
+        ApplyDeviceChrome();
         Report("Preview target: " + previewTarget.DisplayName
             + (source == PreviewTargetSource.Remembered ? " (remembered)" : " (from the project)")
             + (previewNote == null ? "" : " — " + previewNote));
@@ -360,6 +436,11 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
     System.Windows.FrameworkElement? hostPanel;
     ComboBox? previewCombo;
     Button? orientationButton;
+    CheckBox? frameToggle;
+    bool deviceFrameEnabled = true;
+    string deviceChromeSource = "none";
+    string currentTheme = "Light";
+    readonly DeviceChromeProvider deviceChromeProvider = new();
     bool syncingPreviewCombo;
 
     /// <summary>The last session state the child returned, or null before the first open.</summary>
@@ -526,6 +607,7 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         started.HostExited += (_, _) => SD.MainThread.InvokeAsyncAndForget(() => OnHostExited(started));
         Report($"Design host ready (pid {started.ProcessId}).");
         client = started;
+        await ApplyCornerRadiusAsync();
         // The toolbox catalog is the host's (DDP design/capabilities), not this addin's.
         try
         {
@@ -592,6 +674,7 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         if (remember)
             RememberPreviewTarget(projectFile, target.Key);
         SyncPreviewCombo();
+        ApplyDeviceChrome();
 
         var previous = client;
         client = null;
@@ -1181,6 +1264,8 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
             var state = await operation;
             await UiThread.Switch();
             Apply(state, fromDesigner: false);
+            currentTheme = theme;
+            ApplyDeviceChrome();
             return state;
         }
         catch (Exception exception)

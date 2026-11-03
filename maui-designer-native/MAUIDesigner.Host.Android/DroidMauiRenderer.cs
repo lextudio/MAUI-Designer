@@ -36,6 +36,9 @@ public sealed class DroidMauiRenderer : IMauiDesignRenderer, IMauiTypeCatalog
     readonly IMauiContext context;
     Android.Views.View? attached;
 
+    /// <summary>See <see cref="IMauiDesignRenderer.CornerRadius"/>; 0 keeps square corners.</summary>
+    public double CornerRadius { get; set; }
+
     public DroidMauiRenderer(IMauiContext context) => this.context = context;
 
     /// <summary>The emulator screen's own logical size and density: what the canvas should be.</summary>
@@ -107,11 +110,21 @@ public sealed class DroidMauiRenderer : IMauiDesignRenderer, IMauiTypeCatalog
         using (var bitmap = Bitmap.CreateBitmap(pixelWidth, pixelHeight, Bitmap.Config.Argb8888!)!)
         using (var canvas = new Canvas(bitmap))
         {
+            // The page colour may come from the app/window rather than this view; start from the
+            // theme's page colour so the frame is opaque (a transparent frame shows the body).
+            canvas.DrawColor(string.Equals(theme, "Dark", StringComparison.OrdinalIgnoreCase)
+                ? Android.Graphics.Color.ParseColor("#1C1C1E")
+                : Android.Graphics.Color.White);
             view.Draw(canvas);
             var argb = new int[pixelWidth * pixelHeight];
             bitmap.GetPixels(argb, 0, pixelWidth, 0, 0, pixelWidth, pixelHeight);
             ToBgra(argb, pixels);
         }
+
+        // Screen rounding happens on the pixels, exactly like the iOS child: the corners become
+        // transparent so the device body behind shows through.
+        if (CornerRadius > 0)
+            ApplyCornerMask(pixels, pixelWidth, pixelHeight, CornerRadius * density);
 
         // Show it in the emulator too, at the design's own pixel size (the content parent would
         // otherwise stretch it to the device's different resolution).
@@ -130,6 +143,37 @@ public sealed class DroidMauiRenderer : IMauiDesignRenderer, IMauiTypeCatalog
             RenderMs = stopwatch.Elapsed.TotalMilliseconds,
         };
         return new MauiRenderResult(frame, bounds);
+    }
+
+    /// <summary>Makes everything outside the rounded-rect screen transparent (premultiplied BGRA).</summary>
+    static void ApplyCornerMask(byte[] pixels, int pixelWidth, int pixelHeight, double radius)
+    {
+        int r = (int)Math.Round(Math.Min(radius, Math.Min(pixelWidth, pixelHeight) / 2.0));
+        if (r <= 0)
+            return;
+        for (int corner = 0; corner < 4; corner++)
+        {
+            bool right = corner is 1 or 2;
+            bool bottom = corner is 2 or 3;
+            int originX = right ? pixelWidth - r : 0;
+            int originY = bottom ? pixelHeight - r : 0;
+            int centerX = right ? originX : originX + r;
+            int centerY = bottom ? originY : originY + r;
+            for (int y = originY; y < originY + r; y++)
+            {
+                for (int x = originX; x < originX + r; x++)
+                {
+                    double dx = x - centerX, dy = y - centerY;
+                    if (dx * dx + dy * dy <= (double)r * r)
+                        continue;
+                    int offset = (y * pixelWidth + x) * 4;
+                    pixels[offset] = 0;
+                    pixels[offset + 1] = 0;
+                    pixels[offset + 2] = 0;
+                    pixels[offset + 3] = 0;
+                }
+            }
+        }
     }
 
     /// <summary>ARG[B] pixels from <see cref="Bitmap.GetPixels(int[], int, int, int, int, int, int)"/>

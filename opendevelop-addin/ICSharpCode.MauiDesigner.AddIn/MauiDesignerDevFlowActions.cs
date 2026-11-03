@@ -94,6 +94,11 @@ public static class MauiDesignerDevFlowActions
                 displayName = view.PreviewTargetName,
                 source = view.PreviewTargetSource.ToString(),
                 orientation = view.PreviewOrientation.ToString(),
+                frame = new
+                {
+                    enabled = view.DeviceChromeSource != "off" && view.DeviceChromeSource != "none",
+                    source = view.DeviceChromeSource,
+                },
                 deviceMetrics = view.DeviceMetrics is { } metrics
                     ? new { metrics.Width, metrics.Height, metrics.Scale }
                     : (object?)null,

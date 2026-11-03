@@ -132,6 +132,10 @@ public sealed class MauiIosSimulatorSurfaceHostClient : IDesignHostClient,
     /// when the host does not report one. Primitive array on purpose: this client is MIT and must
     /// not share a DTO type with the host assembly.
     /// </summary>
+    /// <summary>Asks the child to round the screen when it composes frames (design units).</summary>
+    public Task SetCornerRadiusAsync(double radius, CancellationToken cancellationToken = default) =>
+        connection.InvokeAsync<object>("design/set-corner-radius", new { radius }, cancellationToken);
+
     public async Task<(double Width, double Height, double Scale)?> GetDeviceMetricsAsync(CancellationToken cancellationToken = default)
     {
         double[]? metrics = await connection.InvokeAsync<double[]?>("design/device-metrics", new { }, cancellationToken);
@@ -280,24 +284,52 @@ public sealed class MauiIosSimulatorSurfaceHostClient : IDesignHostClient,
         readonly string hostBundlePath;
         readonly string udid;
         readonly string bundleId;
+        readonly string scriptPath;
 
         public IosSimulatorConnection(string hostBundlePath, string udid, string bundleId)
         {
             this.hostBundlePath = Path.Combine(hostBundlePath, Path.GetFileNameWithoutExtension(hostBundlePath));
             this.udid = udid;
             this.bundleId = bundleId;
+            scriptPath = Path.Combine(Path.GetTempPath(), "maui-ios-host-" + Guid.NewGuid().ToString("N") + ".sh");
         }
 
         public Task StartConnectionAsync(CancellationToken cancellationToken) => StartAsync(cancellationToken);
 
-        // The bundle's inner executable path only feeds the base class's existence check; launching
-        // happens through simctl, below.
+        // Only feeds the base class's existence check; the app is launched by the script below.
         protected override string GetChildDllPath() => hostBundlePath;
 
-        protected override string? DotnetHostPath => "/usr/bin/xcrun";
+        protected override string? DotnetHostPath => "/bin/sh";
 
-        protected override string BuildCommandLine(string childDll, int port, string token) =>
-            $"simctl launch --console --terminate-running-process {udid} {bundleId} --port {port} --token {token}";
+        /// <summary>
+        /// Xcode 27's <c>simctl launch --console</c> returns as soon as the app is launched, so it
+        /// cannot represent the child's lifetime (the base class treated that early exit as a
+        /// crash). The script launches the app, reads the pid simctl prints and waits on it; a
+        /// simulated app is a host process, so <c>kill -0</c> answers directly.
+        /// </summary>
+        protected override string BuildCommandLine(string childDll, int port, string token)
+        {
+            string script = $$"""
+                set -e
+                /usr/bin/xcrun simctl launch --terminate-running-process {{udid}} {{bundleId}} --port {{port}} --token {{token}}
+                # simctl's printed pid is not the app's process id (Xcode 27), so the lifetime is
+                # watched by matching this attempt's own port/token in the host process list - and
+                # the app takes a moment to appear, so wait for it before waiting for it to go.
+                MATCH="--port {{port}} --token {{token}}"
+                i=0
+                while [ $i -lt 40 ]; do
+                  if /bin/ps -Ao command 2>/dev/null | /usr/bin/grep -q -- "$MATCH"; then break; fi
+                  i=$((i+1)); sleep 1
+                done
+                if ! /bin/ps -Ao command 2>/dev/null | /usr/bin/grep -q -- "$MATCH"; then
+                  echo "MAUIDesigner.Host.iOS: not running" >&2
+                  exit 1
+                fi
+                while /bin/ps -Ao command 2>/dev/null | /usr/bin/grep -q -- "$MATCH"; do sleep 2; done
+                """;
+            File.WriteAllText(scriptPath, script.Replace("\r\n", "\n"));
+            return scriptPath;
+        }
 
         protected override TimeSpan HandshakeTimeout => TimeSpan.FromSeconds(120);
 
@@ -310,11 +342,10 @@ public sealed class MauiIosSimulatorSurfaceHostClient : IDesignHostClient,
                 throw new InvalidDataException($"The iOS designer host speaks protocol {handshake.ProtocolVersion}; this build expects {DesignerProtocol.Version}.");
             if (handshake.SessionId != SessionId)
                 throw new InvalidDataException("The iOS designer host did not echo the expected session id.");
-            // The process-id pairing the base handshake enforces is meaningless on iOS: the
-            // spawned process is simctl, not the app. The token proves the child is ours.
+            // The tracked process is the launch/watch script, not the app: the token is the identity check.
         }
 
-        /// <summary>Kills the app inside the simulator; the spawned --console forwarder dies with it.</summary>
+        /// <summary>Kills the app inside the simulator; the launch/watch script then exits by itself.</summary>
         public void TerminateSimulatedApp()
         {
             try

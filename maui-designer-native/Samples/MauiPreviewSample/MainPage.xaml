@@ -1,0 +1,39 @@
+<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             x:Class="MauiPreviewSample.MainPage">
+
+  <ScrollView>
+    <VerticalStackLayout Padding="24" Spacing="16">
+
+      <Label Text="Preview target sample" FontSize="28" FontAttributes="Bold" />
+      <Label Text="Switch the picker above the design surface: macOS (AppKit), an iPhone simulator, or an Android emulator. Each renderer draws these same controls with its own platform handlers." FontSize="14" TextColor="#666666" />
+
+      <Border StrokeThickness="1" Stroke="SteelBlue" Padding="16" StrokeShape="RoundRectangle 8">
+        <VerticalStackLayout Spacing="10">
+          <Label Text="Text and input" FontAttributes="Bold" />
+          <Entry Placeholder="Your name" />
+          <Editor Placeholder="Notes" HeightRequest="72" />
+          <Switch />
+          <Slider Value="0.4" />
+          <Stepper Minimum="0" Maximum="10" Increment="1" />
+        </VerticalStackLayout>
+      </Border>
+
+      <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12" RowSpacing="8">
+        <Label Text="Grid cell A" />
+        <Label Grid.Column="1" Text="Cell B" />
+        <Label Grid.Row="1" Text="Cell C" />
+        <Button Grid.Row="1" Grid.Column="1" Text="Tap me" />
+      </Grid>
+
+      <HorizontalStackLayout Spacing="12">
+        <Button Text="Primary" />
+        <Button Text="Secondary" BackgroundColor="#E8E8E8" TextColor="#202020" />
+      </HorizontalStackLayout>
+
+      <ActivityIndicator IsRunning="True" HorizontalOptions="Start" />
+
+    </VerticalStackLayout>
+  </ScrollView>
+
+</ContentPage>

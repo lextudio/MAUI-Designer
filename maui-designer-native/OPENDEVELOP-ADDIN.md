@@ -93,6 +93,17 @@ The user-facing model is a **preview target**, not a host: one picker above the 
   geometry (`Phone.xaml`, `PhoneLandscape.xaml`, `Computer.xaml`), embedded in the addin so it does
   not depend on OpenDevelop's `Resources/VS2026` tree; the fill follows the theme's `Foreground`
   brush.
+- **Device frame** (2026-11-03): the shared canvas (`DesignSurface.DeviceChrome`) can draw a
+  device body around the preview — rounded body, screen cut-out and iOS home indicator — and the
+  MAUI addin supplies it per target. The body is **vector**, not Apple artwork: the user's Xcode
+  device definitions ship `framebufferMask` PDFs, but LibreWPF's compositor drops an image whose
+  `Clip`/`OpacityMask` is set, so the screen rounding is done **in the child**: the addin sends
+  `design/set-corner-radius`, and the iOS/Android renderers clear the pixels outside the rounded
+  rect (CALayer's `RenderInContext` ignores a context clip). The frame therefore arrives with
+  transparent corners over the body, and the canvas never clips. The cut-out (Dynamic Island /
+  notch / none) is drawn over the page from the model name; the home indicator follows the theme
+  (dark bar on Light, light bar on Dark). A **Frame** checkbox in the toolbar row toggles it; macOS
+  targets have no body. Apple's bezel PNGs are marketing assets and are deliberately not bundled.
 - `od.maui-designer.target` switches for the session only (`mac`, `ios`, `ios:<udid>`), and
   `od.maui-designer.status` reports `preview.key/displayName/source/orientation/deviceMetrics/note/available`
   plus the project's target frameworks, so scripts and tests can see what the project allows.
@@ -491,6 +502,22 @@ The addin project needs `SDKROOT` pointed at a real SDK on this machine (the CLT
 linker otherwise fails).
 
 ## 9. Progress log
+
+### 2026-11-03 — Device frame for iOS/Android previews
+
+- Canvas: `DesignSurface.DeviceChrome` (default null) draws a body behind the page and a cut-out +
+  home indicator above it; `ChromeMargin` keeps the body inside a fit-to-view. All other designers
+  are unaffected.
+- Addin: `DeviceChromeProvider` (vector body; iPhone 55/5 / iPad 18/12 / SE 0/14; island for
+  iPhone 15+, notch for X/11–13/14/16e, none for iPad/SE), a **Frame** toggle, and
+  `preview.frame.{enabled,source}` in `od.maui-designer.status`.
+- Child: `design/set-corner-radius` rounds the screen while composing. The first attempt (an
+  `OpacityMask` from Apple's `framebufferMask`) hid the entire page in LibreWPF and was abandoned;
+  `Image.Clip` is likewise dropped by the compositor. The pixel mask works on both platforms.
+- Also fixed while verifying: iOS composes upside down (CoreAnimation is y-up; the CTM is flipped
+  now) and the page background was transparent (the layer render excludes the controller colour; the
+  bitmap is pre-filled with the theme colour). The iOS launch script no longer relies on
+  `simctl launch --console` (Xcode 27 returns immediately); it watches the app's own command line.
 
 ### 2026-11-03 — Android emulator child lands
 

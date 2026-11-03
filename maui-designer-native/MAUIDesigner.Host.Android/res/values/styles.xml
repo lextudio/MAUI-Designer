@@ -1,5 +1,9 @@
 <resources>
   <!-- MauiAppCompatActivity derives from AppCompatActivity, which requires an AppCompat theme.
-       UseMaui=false means the MAUI SDK does not generate one, so the child brings its own. -->
-  <style name="DesignerTheme" parent="Theme.AppCompat.Light.NoActionBar" />
+       UseMaui=false means the MAUI SDK does not generate one, so the child brings its own.
+       Full screen so the preview starts at (0,0) like the captured frame, with no status bar
+       over the designed page. -->
+  <style name="DesignerTheme" parent="Theme.AppCompat.Light.NoActionBar">
+    <item name="android:windowFullscreen">true</item>
+  </style>
 </resources>

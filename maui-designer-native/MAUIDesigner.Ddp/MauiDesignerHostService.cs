@@ -61,6 +61,17 @@ public sealed class MauiDesignerHostService : IDesignerChildService
             ? [metrics.Width, metrics.Height, metrics.Scale]
             : null;
 
+    /// <summary>
+    /// Sets the screen corner radius used while composing frames (host-specific extension, like
+    /// design/device-metrics). Applied by the platform's own compositor inside the child.
+    /// </summary>
+    [JsonRpcMethod("design/set-corner-radius")]
+    public void SetCornerRadius(double radius)
+    {
+        if (_renderer != null)
+            _renderer.CornerRadius = Math.Max(0, radius);
+    }
+
     [JsonRpcMethod("initialize")]
     public HostHandshake Initialize(string token, int protocolVersion, string sessionId)
     {

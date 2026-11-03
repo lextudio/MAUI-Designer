@@ -39,6 +39,19 @@ public sealed class UIKitMauiRenderer : IMauiDesignRenderer, IMauiTypeCatalog
     readonly IMauiContext context;
     UIWindow? window;
 
+    double cornerRadius;
+
+    /// <summary>See <see cref="IMauiDesignRenderer.CornerRadius"/>; 0 keeps square corners.</summary>
+    public double CornerRadius
+    {
+        get => cornerRadius;
+        set
+        {
+            cornerRadius = value;
+            Console.Error.WriteLine($"{Program.ReadyPrefix}: corner radius set to {value:0.#}");
+        }
+    }
+
     public UIKitMauiRenderer(IMauiContext context) => this.context = context;
 
     /// <summary>The simulator device's own logical size and scale: what the designer should size
@@ -119,9 +132,23 @@ public sealed class UIKitMauiRenderer : IMauiDesignRenderer, IMauiTypeCatalog
             var alphaFlags = (CGImageAlphaInfo)(CGBitmapFlags.ByteOrder32Little | CGBitmapFlags.PremultipliedFirst);
             using var bitmap = new CGBitmapContext(pinned.AddrOfPinnedObject(), (nint)pixelWidth, (nint)pixelHeight,
                 8, (nint)(pixelWidth * 4), colorSpace, alphaFlags);
-            bitmap.ScaleCTM((nfloat)scale, (nfloat)scale);
+            // Core Animation renders in a bottom-left-origin (y-up) space while the bitmap buffer
+            // is read top-down: without this flip the captured page comes out upside down.
+            bitmap.TranslateCTM(0, pixelHeight);
+            bitmap.ScaleCTM((nfloat)scale, -(nfloat)scale);
+            // The page's own background is a view-controller/window level colour, so rendering just
+            // this view's layer leaves the buffer transparent. Fill the theme's page colour first:
+            // a transparent frame shows the canvas (or the device body) through the page.
+            bool dark = string.Equals(theme, "Dark", StringComparison.OrdinalIgnoreCase);
+            bitmap.SetFillColor(dark ? UIColor.FromRGB(0x1C, 0x1C, 0x1E).CGColor : UIColor.White.CGColor);
+            bitmap.FillRect(new CGRect(0, 0, width, height));
             view.Layer!.RenderInContext(bitmap);
             bitmap.Flush();
+            // CALayer.RenderInContext ignores a clip set on the context (it restores its own state),
+            // so the screen rounding is applied to the pixels afterwards: the corners become
+            // transparent and the device body behind shows through.
+            if (CornerRadius > 0)
+                ApplyCornerMask(pixels, pixelWidth, pixelHeight, CornerRadius * scale);
         }
         finally
         {
@@ -141,6 +168,40 @@ public sealed class UIKitMauiRenderer : IMauiDesignRenderer, IMauiTypeCatalog
             RenderMs = stopwatch.Elapsed.TotalMilliseconds,
         };
         return new MauiRenderResult(renderFrame, bounds);
+    }
+
+    /// <summary>Makes everything outside the rounded-rect screen transparent (premultiplied BGRA).</summary>
+    static void ApplyCornerMask(byte[] pixels, int pixelWidth, int pixelHeight, double radius)
+    {
+        int r = (int)Math.Round(Math.Min(radius, Math.Min(pixelWidth, pixelHeight) / 2.0));
+        if (r <= 0)
+            return;
+
+        // Four r x r corner squares; a pixel is cleared when it falls outside that corner's arc.
+        for (int corner = 0; corner < 4; corner++)
+        {
+            bool right = corner is 1 or 2;
+            bool bottom = corner is 2 or 3;
+            int originX = right ? pixelWidth - r : 0;
+            int originY = bottom ? pixelHeight - r : 0;
+            int centerX = right ? originX : originX + r;
+            int centerY = bottom ? originY : originY + r;
+            for (int y = originY; y < originY + r; y++)
+            {
+                for (int x = originX; x < originX + r; x++)
+                {
+                    double dx = x - centerX;
+                    double dy = y - centerY;
+                    if (dx * dx + dy * dy <= (double)r * r)
+                        continue;
+                    int offset = (y * pixelWidth + x) * 4;
+                    pixels[offset] = 0;
+                    pixels[offset + 1] = 0;
+                    pixels[offset + 2] = 0;
+                    pixels[offset + 3] = 0;
+                }
+            }
+        }
     }
 
     /// <summary>Creates the root's own type and loads the markup into it. Runtime XAML has no

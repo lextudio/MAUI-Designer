@@ -134,6 +134,10 @@ public sealed class MauiAndroidEmulatorSurfaceHostClient : IDesignHostClient,
         connection.InvokeAsync<DesignerCapabilities>("design/capabilities", new { }, cancellationToken);
 
     /// <summary>The emulator screen's real logical size and density, as [width, height, scale].</summary>
+    /// <summary>Asks the child to round the screen when it composes frames (design units).</summary>
+    public Task SetCornerRadiusAsync(double radius, CancellationToken cancellationToken = default) =>
+        connection.InvokeAsync<object>("design/set-corner-radius", new { radius }, cancellationToken);
+
     public async Task<(double Width, double Height, double Scale)?> GetDeviceMetricsAsync(CancellationToken cancellationToken = default)
     {
         double[]? metrics = await connection.InvokeAsync<double[]?>("design/device-metrics", new { }, cancellationToken);
