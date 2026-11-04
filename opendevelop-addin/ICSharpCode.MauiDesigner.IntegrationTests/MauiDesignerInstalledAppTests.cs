@@ -169,6 +169,7 @@ public sealed class MauiDesignerInstalledAppTests
             AssertOk(status, "open");
             Assert.True(status.GetProperty("surface").GetProperty("hasRender").GetBoolean(), status.ToString());
             Assert.Equal("Ready", status.GetProperty("session").GetProperty("phase").GetString());
+            Assert.True(status.GetProperty("preflight").EnumerateArray().All(p => p.GetProperty("Ok").GetBoolean()), status.ToString());
             // csproj targets net10.0-ios, so the designer starts on a simulator without any action.
             Assert.Equal("ios", status.GetProperty("designTarget").GetString());
             var preview = status.GetProperty("preview");
@@ -212,6 +213,7 @@ public sealed class MauiDesignerInstalledAppTests
             Assert.Equal("ExplicitSession", mac.GetProperty("preview").GetProperty("source").GetString());
             Assert.True(mac.GetProperty("surface").GetProperty("hasRender").GetBoolean(), mac.ToString());
             Assert.Equal("Ready", mac.GetProperty("session").GetProperty("phase").GetString());
+            Assert.True(mac.GetProperty("preflight").EnumerateArray().All(p => p.GetProperty("Ok").GetBoolean()), mac.ToString());
 
             // And a specific device can be named directly.
             var iosAgain = await child.InvokeAsync("od.maui-designer.target", preview.GetProperty("key").GetString());
@@ -281,6 +283,7 @@ public sealed class MauiDesignerInstalledAppTests
             AssertOk(status, "open");
             Assert.True(status.GetProperty("surface").GetProperty("hasRender").GetBoolean(), status.ToString());
             Assert.Equal("Ready", status.GetProperty("session").GetProperty("phase").GetString());
+            Assert.True(status.GetProperty("preflight").EnumerateArray().All(p => p.GetProperty("Ok").GetBoolean()), status.ToString());
             Assert.Equal("android", status.GetProperty("designTarget").GetString());
             var preview = status.GetProperty("preview");
             Assert.Equal("ProjectDefault", preview.GetProperty("source").GetString());
@@ -452,6 +455,7 @@ public sealed class MauiDesignerInstalledAppTests
             AssertOk(status, "open");
             Assert.True(status.GetProperty("surface").GetProperty("hasRender").GetBoolean(), status.ToString());
             Assert.Equal("Ready", status.GetProperty("session").GetProperty("phase").GetString());
+            Assert.True(status.GetProperty("preflight").EnumerateArray().All(p => p.GetProperty("Ok").GetBoolean()), status.ToString());
             var tree = status.GetProperty("tree");
             var title = Bounds(Node(tree, "Title"));
             var go = Bounds(Node(tree, "Go"));

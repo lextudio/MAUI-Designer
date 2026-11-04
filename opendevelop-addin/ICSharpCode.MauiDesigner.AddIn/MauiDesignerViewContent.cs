@@ -230,6 +230,29 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         _ = SwitchPreviewTargetAsync(back, remember: sourceBeforeSwitch == PreviewTargetSource.Remembered);
     }
 
+    PreflightResult? lastPreflight;
+
+    /// <summary>The last preflight verdict (for DevFlow and the status line).</summary>
+    public PreflightResult? LastPreflight => lastPreflight;
+
+    /// <summary>Looks at this machine for the current target: the provider's own complaint about its
+    /// tooling, whether the chosen device still exists, and whether the host bundle is deployed.</summary>
+    PreflightFacts GatherPreflightFacts(bool hostPresent)
+    {
+        if (previewTarget.Platform == PreviewPlatform.MacOSAppKit)
+            return new PreflightFacts(hostPresent, null, true);
+        var wanted = previewTarget.Platform == PreviewPlatform.IosSimulator ? DevicePlatform.IosSimulator : DevicePlatform.AndroidEmulator;
+        var provider = DeviceService.Default.Providers.FirstOrDefault(p => p.Platform == wanted);
+        // Without the Android Device Manager add-in there is no provider and AVDs are listed
+        // directly, so there is nothing to ask: assume the tooling and the device are fine.
+        if (provider == null)
+            return new PreflightFacts(hostPresent, null, true);
+        string? tooling = provider.Unavailable;
+        string id = wanted == DevicePlatform.IosSimulator ? "ios:" + previewTarget.Device!.Udid : "android:" + previewTarget.AndroidEmulator;
+        bool exists = tooling != null || DeviceService.Default.Devices.Any(d => d.Id == id);
+        return new PreflightFacts(hostPresent, tooling, exists);
+    }
+
     /// <summary>Starts a fresh connection for the current target after a failure (the overlay's Retry).</summary>
     void RetryConnection()
     {
@@ -732,14 +755,13 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         Step(DesignerSessionPhase.Preflight);
         var isIos = previewTarget.Platform == PreviewPlatform.IosSimulator;
         var isAndroid = previewTarget.Platform == PreviewPlatform.AndroidEmulator;
-        var hostDll = LocateHostFor(isIos ? TargetIos : isAndroid ? TargetAndroid : TargetMac)
-            ?? throw new FileNotFoundException(
-                isIos
-                    ? "The iOS MAUI design host is not installed next to the addin (expected Host/" + NativeIosHostExecutable + ")."
-                    : isAndroid
-                        ? "The Android MAUI design host is not installed next to the addin (expected Host/" + NativeAndroidHostApk + ")."
-                        : "The MAUI design host is not installed next to the addin (expected Host/"
-                            + NativeMacHostExecutable + " or Host/" + ModelHostFileName + ").");
+        var hostDll = LocateHostFor(isIos ? TargetIos : isAndroid ? TargetAndroid : TargetMac);
+        // Preflight: say what is wrong in one plain sentence before anything is launched, instead of
+        // letting a missing tool or deleted device surface as a timeout minutes later.
+        var preflight = PreviewPreflight.Evaluate(previewTarget.Platform, GatherPreflightFacts(hostDll != null));
+        lastPreflight = preflight;
+        if (!preflight.Ok)
+            throw new InvalidOperationException(preflight.Problem);
         Report("Starting design host " + hostDll);
         IDesignHostClient started;
         if (isIos)

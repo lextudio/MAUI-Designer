@@ -127,6 +127,7 @@ public static class MauiDesignerDevFlowActions
             hostProcessId = view.HostProcessId,
             lastError = view.LastError,
             session = Session(view),
+            preflight = view.LastPreflight?.Items.Select(i => new { i.Name, i.Ok, i.Detail }).ToArray(),
             devices = ICSharpCode.SharpDevelop.Designer.Devices.DeviceService.Default.Devices
                 .Select(d => new { d.Id, d.Name, platform = d.Platform.ToString(), state = d.State.ToString() })
                 .ToArray(),
