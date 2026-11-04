@@ -191,11 +191,42 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         var panel = new DockPanel();
         DockPanel.SetDock(row, Dock.Top);
         panel.Children.Add(row);
-        panel.Children.Add(surface);
+        // The progress card lies over the canvas, so the previous frame stays visible behind it.
+        var overlay = new SessionOverlay();
+        overlay.RetryRequested += (_, _) => RetryConnection();
+        overlay.FallbackRequested += (_, _) => _ = SwitchPreviewTargetAsync(PreviewTarget.MacOS, remember: false);
+        designSession.Changed += (_, _) => SD.MainThread.InvokeAsyncAndForget(() => UpdateOverlay(overlay));
+        var stack = new Grid();
+        stack.Children.Add(surface);
+        stack.Children.Add(overlay);
+        panel.Children.Add(stack);
         hostPanel = panel;
         SyncPreviewCombo();
         SyncOrientationButton();
         return panel;
+    }
+
+    void UpdateOverlay(SessionOverlay overlay) =>
+        overlay.Update(
+            designSession.Status,
+            previewTarget.DisplayName,
+            previewTarget.Platform == PreviewPlatform.MacOSAppKit ? null : "Use macOS",
+            DateTimeOffset.UtcNow);
+
+    /// <summary>Starts a fresh connection for the current target after a failure (the overlay's Retry).</summary>
+    void RetryConnection()
+    {
+        if (disposed)
+            return;
+        var previous = client;
+        client = null;
+        connecting = null;
+        SessionState = null;
+        LastError = null;
+        designSession.Reset();
+        if (previous != null)
+            _ = Task.Run(() => previous.Dispose());
+        Loaded = RecoverAsync(committedText ?? sourceText, WasChangedInDesigner);
     }
 
     /// <summary>The canvas features this host supports. The generic Phone/Tablet/Desktop size presets
