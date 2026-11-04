@@ -84,6 +84,11 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
     readonly Stack<string> undoStack = new();
     readonly Stack<string> redoStack = new();
     Task? connecting;
+    // Bumped whenever a connection is abandoned (target switch, retry, host exit), so a start that
+    // finishes late discards its host and stops reporting phases instead of resurrecting itself.
+    int connectGeneration;
+    PreviewTarget? targetBeforeSwitch;
+    PreviewTargetSource sourceBeforeSwitch;
     string sourceText = "";
     // The document as of the last ACCEPTED designer edit, flushed right after it. This is what a
     // save writes and what a restarted host reopens: the child-model obligation that an accepted
@@ -194,6 +199,7 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         // The progress card lies over the canvas, so the previous frame stays visible behind it.
         var overlay = new SessionOverlay();
         overlay.RetryRequested += (_, _) => RetryConnection();
+        overlay.CancelRequested += (_, _) => CancelSwitch();
         overlay.FallbackRequested += (_, _) => _ = SwitchPreviewTargetAsync(PreviewTarget.MacOS, remember: false);
         designSession.Changed += (_, _) => SD.MainThread.InvokeAsyncAndForget(() => UpdateOverlay(overlay));
         var stack = new Grid();
@@ -211,7 +217,17 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
             designSession.Status,
             previewTarget.DisplayName,
             previewTarget.Platform == PreviewPlatform.MacOSAppKit ? null : "Use macOS",
+            targetBeforeSwitch is { } back && back.Key != previewTarget.Key,
             DateTimeOffset.UtcNow);
+
+    /// <summary>The overlay's Cancel: abandon the start in flight and go back to the target that was
+    /// showing before the switch (restoring its remembered state), keeping every accepted edit.</summary>
+    void CancelSwitch()
+    {
+        if (targetBeforeSwitch is not { } back || back.Key == previewTarget.Key)
+            return;
+        _ = SwitchPreviewTargetAsync(back, remember: sourceBeforeSwitch == PreviewTargetSource.Remembered);
+    }
 
     /// <summary>Starts a fresh connection for the current target after a failure (the overlay's Retry).</summary>
     void RetryConnection()
@@ -221,6 +237,7 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         var previous = client;
         client = null;
         connecting = null;
+        connectGeneration++;
         SessionState = null;
         LastError = null;
         designSession.Reset();
@@ -638,7 +655,8 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         catch (Exception exception)
         {
             LastError = exception.GetBaseException().Message;
-            designSession.Fail(LastError);
+            if (generation == loadGeneration)
+                designSession.Fail(LastError);
             Report("Could not load " + Path.GetFileName(PrimaryFileName) + ": " + LastError);
             var message = "The MAUI designer could not load this page: " + LastError;
             SD.MainThread.InvokeIfRequired(() => surface.ShowUnavailable(message));
@@ -651,7 +669,14 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
 
     async Task ConnectAsync()
     {
-        EnterPhase(DesignerSessionPhase.Preflight);
+        var generation = connectGeneration;
+        void Step(DesignerSessionPhase phase)
+        {
+            if (generation == connectGeneration)
+                EnterPhase(phase);
+        }
+
+        Step(DesignerSessionPhase.Preflight);
         var isIos = previewTarget.Platform == PreviewPlatform.IosSimulator;
         var isAndroid = previewTarget.Platform == PreviewPlatform.AndroidEmulator;
         var hostDll = LocateHostFor(isIos ? TargetIos : isAndroid ? TargetAndroid : TargetMac)
@@ -669,26 +694,26 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
             // The child never spawns directly: the client installs and launches it in the
             // simulator the picker names, and the connection arrives from inside it. A cold
             // simulator boot takes tens of seconds, so say which device is starting.
-            EnterPhase(DesignerSessionPhase.BootingDevice);
+            Step(DesignerSessionPhase.BootingDevice);
             var ios = await MauiIosSimulatorSurfaceHostClient.StartAsync(
                 hostDll, PrimaryFileName.ToString(), previewTarget.Device?.Udid);
             started = ios;
         }
         else if (isAndroid)
         {
-            EnterPhase(DesignerSessionPhase.BootingDevice);
+            Step(DesignerSessionPhase.BootingDevice);
             var droid = await MauiAndroidEmulatorSurfaceHostClient.StartAsync(
                 hostDll, PrimaryFileName.ToString(), previewTarget.AndroidEmulator);
             started = droid;
         }
         else
         {
-            EnterPhase(DesignerSessionPhase.LaunchingHost);
+            Step(DesignerSessionPhase.LaunchingHost);
             started = await MauiSurfaceHostClient.StartAsync(hostDll, PrimaryFileName.ToString());
         }
         deviceSizeApplied = false;
         await UiThread.Switch();
-        if (disposed)
+        if (disposed || generation != connectGeneration)
         {
             started.Dispose();
             return;
@@ -736,6 +761,7 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         Report(LastError);
         client = null;
         connecting = null;
+        connectGeneration++;
         SessionState = null;
         var text = committedText ?? sourceText;
         var changed = WasChangedInDesigner;
@@ -769,6 +795,8 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
             return SessionState;
 
         designSession.Reset();
+        targetBeforeSwitch = previewTarget;
+        sourceBeforeSwitch = previewTargetSource;
         previewTarget = target;
         previewTargetSource = remember ? PreviewTargetSource.Remembered : PreviewTargetSource.ExplicitSession;
         if (remember)
@@ -779,6 +807,7 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         var previous = client;
         client = null;
         connecting = null;
+        connectGeneration++;
         SessionState = null;
         LastError = null;
         deviceSizeApplied = false;

@@ -309,6 +309,19 @@ public sealed class MauiDesignerInstalledAppTests
             AssertOk(mac, "switch back to macOS");
             Assert.Equal("mac", mac.GetProperty("designTarget").GetString());
             Assert.Equal("ExplicitSession", mac.GetProperty("preview").GetProperty("source").GetString());
+
+            // Abandoning a start in flight (what the overlay's Cancel does): switch to the simulator,
+            // then back to macOS before it connects. The late simulator host must be discarded, and
+            // the session must end Ready on macOS rather than resurrect the abandoned connection.
+            var toIos = child.InvokeAsync("od.maui-designer.target", "ios");
+            await Task.Delay(TimeSpan.FromSeconds(1));
+            var backToMac = await child.InvokeAsync("od.maui-designer.target", "macos");
+            try { await toIos; } catch (Exception) { }
+            AssertOk(backToMac, "cancel back to macOS");
+            var afterCancel = await child.InvokeAsync("od.maui-designer.status");
+            Assert.Equal("mac", afterCancel.GetProperty("designTarget").GetString());
+            Assert.Equal("Ready", afterCancel.GetProperty("session").GetProperty("phase").GetString());
+            Assert.True(afterCancel.GetProperty("surface").GetProperty("hasRender").GetBoolean(), afterCancel.ToString());
         }
         finally
         {
