@@ -3,6 +3,8 @@ using System.Text.Json;
 
 using ICSharpCode.Core;
 using ICSharpCode.SharpDevelop;
+using ICSharpCode.SharpDevelop.Designer.Devices;
+using ICSharpCode.SharpDevelop.Designer.Presentation;
 using ICSharpCode.SharpDevelop.Designer.Remote;
 
 using LeXtudio.DevFlow.Agent.Core;
@@ -166,6 +168,85 @@ public static class MauiDesignerDevFlowActions
         try { pending?.Wait(TimeSpan.FromSeconds(180)); } catch (Exception) { }
         return OnUi(() => Find() is { } view ? Describe(view) : JsonSerializer.Serialize(new { active = false }, Json));
     }
+
+    [DevFlowAction("od.maui-designer.devices", Description = "The Device Manager's rows: every device with state, hidden flag and which actions are enabled")]
+    public static string Devices() => OnUi(() =>
+    {
+        var model = new DeviceManagerModel(DeviceService.Default);
+        var rows = model.Rows(DeviceService.Default.Devices, DevicePreferencesStore.Load());
+        return JsonSerializer.Serialize(new
+        {
+            success = true,
+            devices = rows.Select(r => new
+            {
+                id = r.Device.Id,
+                name = r.Device.Name,
+                platform = r.Device.Platform.ToString(),
+                state = r.StateText,
+                hidden = r.Hidden,
+                r.CanStart,
+                r.CanStop,
+                r.CanDelete,
+                r.CanHide,
+            }).ToArray(),
+            providers = DeviceService.Default.Providers
+                .Select(p => new { name = p.DisplayName, unavailable = p.Unavailable }).ToArray(),
+        }, Json);
+    });
+
+    [DevFlowAction("od.maui-designer.device-action", Description = "Run a Device Manager action on a device id: start, stop, delete, hide or show")]
+    public static string DeviceAction(string action, string id)
+    {
+        var device = DeviceService.Default.Devices.FirstOrDefault(d => string.Equals(d.Id, id, StringComparison.OrdinalIgnoreCase));
+        if (device == null)
+            return Error($"No device '{id}'.");
+        var kind = action.Trim().ToLowerInvariant();
+        if (kind is "hide" or "show")
+        {
+            if (device.Platform == DevicePlatform.Host)
+                return Error("The host computer cannot be hidden.");
+            var preferences = DevicePreferencesStore.Load();
+            DevicePreferencesStore.Save(kind == "hide" ? preferences.Hide(device.Id) : preferences.Unhide(device.Id));
+            return JsonSerializer.Serialize(new { success = true }, Json);
+        }
+
+        var parsed = kind switch
+        {
+            "start" => ICSharpCode.SharpDevelop.Designer.Devices.DeviceAction.Start,
+            "stop" => ICSharpCode.SharpDevelop.Designer.Devices.DeviceAction.Stop,
+            "delete" => ICSharpCode.SharpDevelop.Designer.Devices.DeviceAction.Delete,
+            _ => (ICSharpCode.SharpDevelop.Designer.Devices.DeviceAction?)null,
+        };
+        if (parsed == null)
+            return Error($"Unknown action '{action}' (start, stop, delete, hide, show).");
+        var result = Task.Run(() => new DeviceManagerModel(DeviceService.Default).ExecuteAsync(parsed.Value, device)).GetAwaiter().GetResult();
+        return JsonSerializer.Serialize(new { success = result.Ok, error = result.Error }, Json);
+    }
+
+    [DevFlowAction("od.maui-designer.device-create-ios", Description = "Create an iOS simulator through the Device Manager (newest iPhone model on the newest runtime)")]
+    public static string CreateIosSimulator(string name)
+    {
+        var model = new DeviceManagerModel(DeviceService.Default);
+        var creation = model.CreationFor(DevicePlatform.IosSimulator);
+        if (creation == null)
+            return Error("No iOS simulator provider.");
+        var options = Task.Run(() => creation.GetCreateOptionsAsync()).GetAwaiter().GetResult();
+        // Newest runtime first; the first phone model it supports (a model newer than the runtime
+        // fails with "Incompatible device").
+        var runtime = options.Runtimes.FirstOrDefault(r => options.Types.Any(t => t.Family == DeviceFamily.Phone && r.Supports(t.Id)));
+        var type = runtime == null ? null : options.Types.FirstOrDefault(t => t.Family == DeviceFamily.Phone && runtime.Supports(t.Id));
+        if (type == null || runtime == null)
+            return Error("No iPhone model that an installed iOS runtime supports.");
+        var result = Task.Run(() => model.CreateAsync(DevicePlatform.IosSimulator, name, type.Id, runtime.Id)).GetAwaiter().GetResult();
+        return JsonSerializer.Serialize(new { success = result.Ok, error = result.Error, type = type.Name, runtime = runtime.Name }, Json);
+    }
+
+    [DevFlowAction("od.maui-designer.manage-devices", Description = "Open the Device Manager dialog")]
+    public static string ManageDevices() => OnUi(() =>
+    {
+        MauiDesignerViewContent.OpenDeviceManager();
+        return JsonSerializer.Serialize(new { success = true }, Json);
+    });
 
     [DevFlowAction("od.maui-designer.select", Description = "Select MAUI elements by x:Name (comma-separated; primary first)")]
     public static string Select(string names) => OnUi(() =>

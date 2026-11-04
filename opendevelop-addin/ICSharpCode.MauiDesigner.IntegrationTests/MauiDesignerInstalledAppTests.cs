@@ -332,6 +332,67 @@ public sealed class MauiDesignerInstalledAppTests
     }
 
     [Fact]
+    public async Task DeviceManager_CreatesHidesAndDeletesASimulator()
+    {
+        SkipUnlessIosRunnable();
+        using var child = await StartAddinHostAsync();
+        var directory = Path.Combine(Path.GetTempPath(), "opendevelop-maui-devices-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var projectPath = Path.Combine(directory, "MauiDevices.csproj");
+        var pagePath = Path.Combine(directory, "MainPage.xaml");
+        File.WriteAllText(projectPath, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><UseMaui>true</UseMaui></PropertyGroup></Project>");
+        File.WriteAllText(pagePath, PageXaml);
+        var name = "MauiDesigner Test " + Guid.NewGuid().ToString("N")[..6];
+        string? id = null;
+        try
+        {
+            AssertOk(await child.InvokeAsync("od.open-solution", projectPath), "open solution");
+            Assert.True((await child.InvokeAsync("od.open-file", pagePath)).GetProperty("opened").GetBoolean());
+            AssertOk(await child.InvokeAsync("od.activate-secondary-view", pagePath, ViewType), "activate MAUI design view");
+
+            // The dialog itself opens (this builds the whole window under LibreWPF).
+            AssertOk(await child.InvokeAsync("od.maui-designer.manage-devices"), "open the Device Manager");
+
+            // 1. Create a simulator through the manager: it shows up, stopped, with every action
+            //    that fits a stopped device.
+            var created = await child.InvokeAsync("od.maui-designer.device-create-ios", name);
+            AssertOk(created, "create simulator");
+            JsonElement Row(JsonElement devices) => devices.GetProperty("devices").EnumerateArray()
+                .FirstOrDefault(d => d.GetProperty("name").GetString() == name);
+            var listed = await child.InvokeAsync("od.maui-designer.devices");
+            var row = Row(listed);
+            Assert.True(row.ValueKind == JsonValueKind.Object, listed.ToString());
+            id = row.GetProperty("id").GetString();
+            Assert.Equal("Stopped", row.GetProperty("state").GetString());
+            Assert.True(row.GetProperty("CanStart").GetBoolean() && row.GetProperty("CanDelete").GetBoolean() && row.GetProperty("CanHide").GetBoolean(), row.ToString());
+            Assert.False(row.GetProperty("hidden").GetBoolean());
+
+            // 2. Hidden devices are not selectable, DevFlow included: the switch is refused by name
+            //    instead of previewing something else, and the manager still lists it, flagged.
+            AssertOk(await child.InvokeAsync("od.maui-designer.device-action", "hide", id!), "hide");
+            Assert.True(Row(await child.InvokeAsync("od.maui-designer.devices")).GetProperty("hidden").GetBoolean());
+            var refused = await child.InvokeAsync("od.maui-designer.target", id!);
+            Assert.Contains("hidden", refused.GetProperty("lastError").GetString() ?? "", StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("mac", refused.GetProperty("designTarget").GetString());
+            AssertOk(await child.InvokeAsync("od.maui-designer.device-action", "show", id!), "show");
+            Assert.False(Row(await child.InvokeAsync("od.maui-designer.devices")).GetProperty("hidden").GetBoolean());
+
+            // 3. Delete removes it from the machine and from the list.
+            AssertOk(await child.InvokeAsync("od.maui-designer.device-action", "delete", id!), "delete");
+            id = null;
+            Assert.Equal(JsonValueKind.Undefined, Row(await child.InvokeAsync("od.maui-designer.devices")).ValueKind);
+        }
+        finally
+        {
+            if (id != null)
+                try { await child.InvokeAsync("od.maui-designer.device-action", "delete", id); } catch (Exception) { }
+            try { await child.InvokeAsync("od.close-all-document-views"); } catch (Exception) { }
+            try { await _app.InvokeAsync("od.stop-project"); } catch (Exception) { }
+            try { Directory.Delete(directory, recursive: true); } catch (Exception) { }
+        }
+    }
+
+    [Fact]
     public async Task MauiPage_SelectEditInsertMoveUndoDeleteAndSave_ThroughTheDesigner()
     {
         SkipUnlessRunnable();

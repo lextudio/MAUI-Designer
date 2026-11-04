@@ -161,6 +161,7 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
             DevicePreferencesStore.Save(devicePreferences);
             SyncPreviewCombo();
         };
+        bar.ManageRequested += (_, _) => OpenDeviceManager();
         previewBar = bar;
 
         // The orientation toggle mirrors the IDE's device toolbar: it only means something for a
@@ -424,10 +425,34 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         var projectSupportsIos = MauiProjectPreview.SupportsIos(projectTargetFrameworks);
         var projectSupportsAndroid = MauiProjectPreview.SupportsAndroid(projectTargetFrameworks);
         devicePreferences = DevicePreferencesStore.Load();
-        // A hidden device is not selectable anywhere, so it never enters the lists.
         // The machine's devices come from OpenDevelop's shared device service (the iOS Simulator
         // and Android Device Manager providers); this add-in only decides which ones it can preview.
         sharedDevices = DeviceService.Default.RefreshAsync().GetAwaiter().GetResult();
+        ApplyDeviceLists(projectSupportsIos, projectSupportsAndroid);
+        DeviceService.Default.Changed += OnSharedDevicesChanged;
+        DevicePreferencesStore.Saved += OnSharedDevicesChanged;
+
+        var remembered = ReadRememberedPreviewTarget(projectFile);
+        previewTarget = PreviewTargetPolicy.Resolve(
+            remembered, iosPreviewAvailable, androidPreviewAvailable, simulatorDevices, androidEmulators, out var source);
+        previewTargetSource = source;
+        if (!devicePreferences.HasFavorites)
+        {
+            devicePreferences = devicePreferences.WithDefaultFavorites(VisibleDevices());
+            DevicePreferencesStore.Save(devicePreferences);
+        }
+        SyncPreviewCombo();
+        ApplyDeviceChrome();
+        Report("Preview target: " + previewTarget.DisplayName
+            + (source == PreviewTargetSource.Remembered ? " (remembered)" : " (from the project)")
+            + (previewNote == null ? "" : " — " + previewNote));
+    }
+
+    /// <summary>Derives what this project can preview from the shared device snapshot and the
+    /// user's preferences. A hidden device is not selectable anywhere, so it never enters the lists.
+    /// Runs at start and again whenever devices or preferences change.</summary>
+    void ApplyDeviceLists(bool projectSupportsIos, bool projectSupportsAndroid)
+    {
         simulatorDevices = projectSupportsIos && OperatingSystem.IsMacOS()
             ? sharedDevices.Where(d => d.Platform == DevicePlatform.IosSimulator && !devicePreferences.IsHidden(d))
                 .Select(ToSimulatorDevice).ToArray()
@@ -451,22 +476,50 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
                     : projectSupportsIos
                         ? "no iPhone or iPad simulator is installed"
                         : "no Android emulator is installed (create one with avdmanager)";
-
-        var remembered = ReadRememberedPreviewTarget(projectFile);
-        previewTarget = PreviewTargetPolicy.Resolve(
-            remembered, iosPreviewAvailable, androidPreviewAvailable, simulatorDevices, androidEmulators, out var source);
-        previewTargetSource = source;
-        if (!devicePreferences.HasFavorites)
-        {
-            devicePreferences = devicePreferences.WithDefaultFavorites(VisibleDevices());
-            DevicePreferencesStore.Save(devicePreferences);
-        }
-        SyncPreviewCombo();
-        ApplyDeviceChrome();
-        Report("Preview target: " + previewTarget.DisplayName
-            + (source == PreviewTargetSource.Remembered ? " (remembered)" : " (from the project)")
-            + (previewNote == null ? "" : " — " + previewNote));
     }
+
+    void OnSharedDevicesChanged(object? sender, EventArgs e) =>
+        SD.MainThread.InvokeAsyncAndForget(ReapplyDevices);
+
+    /// <summary>The machine's devices or the user's hide/favorite choices changed (Device Manager,
+    /// another view, a simulator booting): rebuild what this view offers, and leave a target that
+    /// is now hidden or gone for the project default, saying why.</summary>
+    void ReapplyDevices()
+    {
+        if (disposed || !previewTargetInitialized)
+            return;
+        devicePreferences = DevicePreferencesStore.Load();
+        sharedDevices = DeviceService.Default.Devices;
+        ApplyDeviceLists(MauiProjectPreview.SupportsIos(projectTargetFrameworks), MauiProjectPreview.SupportsAndroid(projectTargetFrameworks));
+        SyncPreviewCombo();
+        if (previewTarget.Platform != PreviewPlatform.MacOSAppKit && AvailablePreviewTargets.All(t => t.Key != previewTarget.Key))
+        {
+            var fallback = PreviewTargetPolicy.ProjectDefault(iosPreviewAvailable, androidPreviewAvailable, simulatorDevices, androidEmulators);
+            Report($"{previewTarget.DisplayName} is no longer available (hidden or deleted); switching to {fallback.DisplayName}.");
+            _ = SwitchPreviewTargetAsync(fallback, remember: false);
+        }
+    }
+
+    /// <summary>Opens the Device Manager over the IDE (one window at a time).</summary>
+    internal static void OpenDeviceManager()
+    {
+        if (deviceManager is { IsLoaded: true })
+        {
+            deviceManager.Activate();
+            return;
+        }
+
+        var dialog = new DeviceManagerDialog(
+            DeviceService.Default,
+            DevicePreferencesStore.Load,
+            preferences => DevicePreferencesStore.Save(preferences));
+        try { dialog.Owner = SD.Workbench.MainWindow; } catch (Exception) { }
+        dialog.Closed += (_, _) => deviceManager = null;
+        deviceManager = dialog;
+        dialog.Show();
+    }
+
+    static DeviceManagerDialog? deviceManager;
 
     /// <summary>The current preview choice: "mac" or "ios:&lt;udid&gt;".</summary>
     public string PreviewTargetKey => previewTarget.Key;
@@ -847,6 +900,19 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
 
         if (platform == PreviewPlatform.MacOSAppKit)
             return await SwitchPreviewTargetAsync(PreviewTarget.MacOS, remember: false);
+
+        // A hidden device is not selectable, not even by DevFlow: name it instead of quietly
+        // previewing something else.
+        if (identity != null)
+        {
+            var prefix = platform == PreviewPlatform.IosSimulator ? "ios:" : "android:";
+            if (devicePreferences.Hidden.Any(h => string.Equals(h, prefix + identity, StringComparison.OrdinalIgnoreCase)))
+            {
+                LastError = $"{identity} is hidden in the Device Manager; show it there to preview on it.";
+                Report(LastError);
+                return SessionState;
+            }
+        }
 
         if (platform == PreviewPlatform.AndroidEmulator)
         {
@@ -1840,6 +1906,8 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
     public override void Dispose()
     {
         disposed = true;
+        DeviceService.Default.Changed -= OnSharedDevicesChanged;
+        DevicePreferencesStore.Saved -= OnSharedDevicesChanged;
         foreach (var task in tasks)
             TaskService.Remove(task);
         tasks.Clear();
