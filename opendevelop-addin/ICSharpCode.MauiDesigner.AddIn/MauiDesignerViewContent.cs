@@ -190,8 +190,18 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         frame.Unchecked += (_, _) => SetDeviceFrame(false);
         frameToggle = frame;
 
+        var windowSize = new ComboBox
+        {
+            Width = 150,
+            Margin = new Thickness(8, 3, 0, 3),
+            ToolTip = "Size of the macOS preview window (remembered for this project).",
+        };
+        windowSize.SelectionChanged += OnWindowSizeSelected;
+        windowSizeCombo = windowSize;
+
         var row = bar.Panel;
         row.Children.Add(orientation);
+        row.Children.Add(windowSize);
         row.Children.Add(frame);
 
         var panel = new DockPanel();
@@ -210,6 +220,7 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         hostPanel = panel;
         SyncPreviewCombo();
         SyncOrientationButton();
+        SyncWindowSizeCombo();
         return panel;
     }
 
@@ -276,8 +287,9 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
     {
         var capabilities = DesignerCanvasCapabilities.All & ~DesignerCanvasCapabilities.VisualStates
             & ~DesignerCanvasCapabilities.ComponentTray & ~DesignerCanvasCapabilities.Theme;
-        if (previewTarget.SupportsOrientation)
-            capabilities &= ~DesignerCanvasCapabilities.DesignSize;
+        // The generic Phone/Tablet/Desktop presets never coexist with the MAUI size controls:
+        // a device's size is its screen, and the macOS window has its own "Window size" picker.
+        capabilities &= ~DesignerCanvasCapabilities.DesignSize;
         surface.Capabilities = capabilities;
     }
 
@@ -345,6 +357,144 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
     public string DeviceChromeSource => deviceChromeSource;
 
     /// <summary>Re-labels the orientation button for the current target (disabled on macOS).</summary>
+    ComboBox? windowSizeCombo;
+    (int Width, int Height) windowSize = WindowSizes.HostDefault;
+    bool syncingWindowSize;
+    const string CustomSizeEntry = "Custom…";
+
+    /// <summary>The macOS preview window size currently applied.</summary>
+    public (int Width, int Height) WindowSize => windowSize;
+
+    /// <summary>Fills the Window size picker for the current size; visible only for the macOS target.</summary>
+    void SyncWindowSizeCombo()
+    {
+        if (windowSizeCombo == null)
+            return;
+        windowSizeCombo.Visibility = previewTarget.Platform == PreviewPlatform.MacOSAppKit ? Visibility.Visible : Visibility.Collapsed;
+        syncingWindowSize = true;
+        try
+        {
+            windowSizeCombo.Items.Clear();
+            var sizes = WindowSizes.Presets.ToList();
+            if (!sizes.Contains(windowSize))
+                sizes.Add(windowSize); // a remembered or custom size stays visible in the list
+            foreach (var size in sizes)
+                windowSizeCombo.Items.Add(WindowSizes.Label(size));
+            windowSizeCombo.Items.Add(CustomSizeEntry);
+            windowSizeCombo.SelectedIndex = sizes.IndexOf(windowSize);
+        }
+        finally
+        {
+            syncingWindowSize = false;
+        }
+    }
+
+    void OnWindowSizeSelected(object? sender, SelectionChangedEventArgs e)
+    {
+        if (syncingWindowSize || windowSizeCombo?.SelectedItem is not string label)
+            return;
+        if (label == CustomSizeEntry)
+        {
+            var typed = PromptWindowSize();
+            if (typed == null)
+            {
+                SyncWindowSizeCombo(); // cancelled: show the size that is still in force
+                return;
+            }
+
+            _ = SetWindowSizeAsync(typed.Value);
+            return;
+        }
+
+        var size = WindowSizes.Presets.Concat([windowSize]).FirstOrDefault(p => WindowSizes.Label(p) == label);
+        if (size != default)
+            _ = SetWindowSizeAsync(size);
+    }
+
+    /// <summary>Asks for a custom window size; null when cancelled. A bad entry asks again.</summary>
+    (int Width, int Height)? PromptWindowSize()
+    {
+        var box = new TextBox { Text = WindowSizes.Key(windowSize), MinWidth = 180, Margin = new Thickness(0, 4, 0, 0) };
+        var hint = new TextBlock { Text = $"Width x height, {WindowSizes.Min} to {WindowSizes.Max} (for example 1280x800).", Margin = new Thickness(0, 6, 0, 0), Opacity = 0.75 };
+        var ok = new Button { Content = "OK", IsDefault = true, Padding = new Thickness(14, 2, 14, 2), Margin = new Thickness(0, 10, 6, 0) };
+        var cancel = new Button { Content = "Cancel", IsCancel = true, Padding = new Thickness(14, 2, 14, 2), Margin = new Thickness(0, 10, 0, 0) };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        buttons.Children.Add(ok);
+        buttons.Children.Add(cancel);
+        var body = new StackPanel { Margin = new Thickness(14) };
+        body.Children.Add(new TextBlock { Text = "Window size" });
+        body.Children.Add(box);
+        body.Children.Add(hint);
+        body.Children.Add(buttons);
+        var window = new Window
+        {
+            Title = "Custom window size",
+            Content = body,
+            SizeToContent = SizeToContent.WidthAndHeight,
+            ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        };
+        try { window.Owner = SD.Workbench.MainWindow; } catch (Exception) { }
+        (int, int)? result = null;
+        ok.Click += (_, _) =>
+        {
+            if (WindowSizes.TryParse(box.Text) is { } parsed)
+            {
+                result = parsed;
+                window.DialogResult = true;
+            }
+            else
+            {
+                hint.Foreground = System.Windows.Media.Brushes.Firebrick;
+            }
+        };
+        return window.ShowDialog() == true ? result : null;
+    }
+
+    /// <summary>Re-renders the macOS preview at <paramref name="size"/> and remembers it for this
+    /// project. Presentation only: the document is unchanged.</summary>
+    public async Task<DesignerSessionState?> SetWindowSizeAsync((int Width, int Height) size)
+    {
+        if (previewTarget.Platform != PreviewPlatform.MacOSAppKit)
+            return SessionState;
+        windowSize = size;
+        RememberWindowSize(projectFile, size);
+        SyncWindowSizeCombo();
+        return await SetDesignSizeAsync(size.Width, size.Height);
+    }
+
+    /// <summary>Applied once per macOS connection, like the device metrics are for a device.</summary>
+    async Task ApplyRememberedWindowSizeAsync()
+    {
+        windowSize = ReadRememberedWindowSize(projectFile) ?? windowSize;
+        SyncWindowSizeCombo();
+        if (windowSize != WindowSizes.HostDefault)
+            await SetDesignSizeAsync(windowSize.Width, windowSize.Height);
+    }
+
+    static string RememberedWindowSizeProperty(string? projectFile) =>
+        RememberedPreviewTargetProperty(projectFile) is { Length: > 0 } property
+            ? property.Replace("MAUIDesigner.PreviewTarget.", "MAUIDesigner.WindowSize.")
+            : "";
+
+    static (int Width, int Height)? ReadRememberedWindowSize(string? projectFile)
+    {
+        var property = RememberedWindowSizeProperty(projectFile);
+        if (property.Length == 0)
+            return null;
+        try { return WindowSizes.TryParse(PropertyService.Get(property, "")); }
+        catch (Exception) { return null; }
+    }
+
+    static void RememberWindowSize(string? projectFile, (int Width, int Height) size)
+    {
+        var property = RememberedWindowSizeProperty(projectFile);
+        if (property.Length == 0)
+            return;
+        try { PropertyService.Set(property, WindowSizes.Key(size)); }
+        catch (Exception) { /* a settings write must never break the preview */ }
+    }
+
     void SyncOrientationButton()
     {
         if (orientationButton == null)
@@ -378,6 +528,7 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         previewBar.Refresh(DeviceFor(previewTarget), VisibleDevices(), devicePreferences, UnavailableReasons,
             "Preview target (" + reason + "): " + previewTarget.DisplayName);
         SyncOrientationButton();
+        SyncWindowSizeCombo();
     }
 
     static SimulatorDevice ToSimulatorDevice(Device d) => new(
@@ -721,11 +872,15 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
             }
 
             Apply(state, fromDesigner: false);
-            if (state.Accepted && !deviceSizeApplied && previewTarget.SupportsOrientation)
+            if (state.Accepted && !deviceSizeApplied)
             {
-                // Once per connection: the device's own screen is the canvas size.
+                // Once per connection: a device's own screen is the canvas size; the macOS window
+                // takes the size remembered for this project.
                 deviceSizeApplied = true;
-                await ApplyDeviceMetricsAsync();
+                if (previewTarget.SupportsOrientation)
+                    await ApplyDeviceMetricsAsync();
+                else
+                    await ApplyRememberedWindowSizeAsync();
             }
         }
         catch (Exception exception)

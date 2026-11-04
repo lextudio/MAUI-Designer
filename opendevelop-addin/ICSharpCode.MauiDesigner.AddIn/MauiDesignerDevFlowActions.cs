@@ -249,6 +249,37 @@ public static class MauiDesignerDevFlowActions
         return JsonSerializer.Serialize(new { success = true }, Json);
     });
 
+    [DevFlowAction("od.maui-designer.window-size", Description = "Set the macOS preview window size (\"1280x800\"); remembered for the project. Empty reports the current size")]
+    public static string WindowSize(string size = "")
+    {
+        MauiDesignerViewContent? view = null;
+        Task<DesignerSessionState?>? operation = null;
+        string? failure = null;
+        SD.MainThread.InvokeIfRequired(() =>
+        {
+            view = Find();
+            if (view == null || size.Length == 0)
+                return;
+            if (MAUIDesigner.Preview.WindowSizes.TryParse(size) is not { } parsed)
+                failure = $"'{size}' is not a window size (width x height, {MAUIDesigner.Preview.WindowSizes.Min} to {MAUIDesigner.Preview.WindowSizes.Max}).";
+            else
+                operation = view.SetWindowSizeAsync(parsed);
+        });
+        if (view == null)
+            return Error("No MAUI designer is active.");
+        if (failure != null)
+            return Error(failure);
+        if (operation != null)
+            Task.Run(async () => await operation.ConfigureAwait(false)).GetAwaiter().GetResult();
+        return OnUi(() => JsonSerializer.Serialize(new
+        {
+            success = true,
+            width = view.WindowSize.Width,
+            height = view.WindowSize.Height,
+            applies = view.DesignTarget == "mac",
+        }, Json));
+    }
+
     [DevFlowAction("od.maui-designer.select", Description = "Select MAUI elements by x:Name (comma-separated; primary first)")]
     public static string Select(string names) => OnUi(() =>
     {

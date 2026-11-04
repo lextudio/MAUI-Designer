@@ -482,6 +482,21 @@ public sealed class MauiDesignerInstalledAppTests
             Assert.False(tablet.GetProperty("dirty").GetBoolean());
             AssertOk(await child.InvokeAsync("od.maui-designer.design-size", "Phone 390x844"), "design size back");
 
+            // 2b'. Window size: the macOS preview takes a desktop size through the dedicated picker's
+            //      path, re-renders without dirtying, and a malformed size is refused by name.
+            var wide = await child.InvokeAsync("od.maui-designer.window-size", "1280x800");
+            AssertOk(wide, "window size");
+            Assert.True(wide.GetProperty("applies").GetBoolean(), wide.ToString());
+            Assert.Equal(1280, wide.GetProperty("width").GetInt32());
+            var wideStatus = await child.InvokeAsync("od.maui-designer.status");
+            var wideFrame = wideStatus.GetProperty("frame");
+            Assert.Equal(1280, wideFrame.GetProperty("Width").GetInt32() / wideFrame.GetProperty("Dpi").GetDouble(), 1);
+            Assert.Equal((0d, 0d, 1280d, 800d), Bounds(wideStatus.GetProperty("tree")));
+            Assert.False(wideStatus.GetProperty("dirty").GetBoolean());
+            var refusedSize = await child.InvokeAsync("od.maui-designer.window-size", "wide");
+            Assert.False(refusedSize.GetProperty("success").GetBoolean(), refusedSize.ToString());
+            AssertOk(await child.InvokeAsync("od.maui-designer.window-size", "390x844"), "window size back");
+
             // 2c. Theme: the combo is offered (the host reports Light/Dark) and Dark re-renders
             //     without dirtying; back to Light.
             Assert.True(tablet.GetProperty("themeComboVisible").GetBoolean(), tablet.ToString());

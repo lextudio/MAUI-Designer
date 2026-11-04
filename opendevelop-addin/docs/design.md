@@ -253,17 +253,34 @@ Done (P1 foundation):
 - `AndroidDeviceManager` add-in: `AndroidDeviceProvider` wraps `AvdManagerService`; registered at startup by `RegisterDeviceProviderCommand`.
 - MAUI add-in: consumes the shared service and control; the prototype copies were deleted. For device targets the canvas' generic size presets are hidden.
 
-Done (P2, partial):
+Done (P2):
 
-- `Designer.Shell/Devices/DesignerSession`: shared phase model (`DesignerSessionPhase`, `DesignerSessionStatus`, thread-safe `DesignerSession`), unit-tested.
-- MAUI add-in reports Preflight -> BootingDevice / LaunchingHost -> Rendering -> Ready, `Failed(stage, reason)` and `Stale` (host exit). The canvas loading message follows the phase; `od.maui-designer.status` has `session.{phase,stage,reason,elapsedMs}` and `devices[]`. The three integration journeys assert `session.phase == Ready`.
-- Not yet: the step-list overlay card with Cancel/Retry/Use macOS (needs canvas changes), preflight checks, device state dots. The iOS/Android client boots, installs and launches inside one call, so those sub-stages are not reported separately yet.
+- `Designer.Shell/Devices/DesignerSession` (+ `DesignerSessionSteps`): shared phase model and the four-row step mapping, unit-tested.
+- `Designer.Presentation/SessionOverlay`: the progress card laid over the canvas (steps, elapsed seconds, Cancel while starting, failure reason with Retry / "Use macOS"). The previous frame stays visible behind it.
+- MAUI add-in reports Preflight -> BootingDevice / LaunchingHost -> Rendering -> Ready, `Failed(stage, reason)` and `Stale` (host exit). A connection generation counter discards a start that was abandoned (switch, retry, Cancel), so a late host never resurrects itself. `od.maui-designer.status` has `session.{phase,stage,reason,elapsedMs}`, `devices[]` and `preflight[]`.
+- Preflight (`MAUIDesigner.Preview/PreviewPreflight`, unit-tested): tooling problem reported by the provider, device still exists, host bundle deployed; the first problem is the failure text on the card.
+- Picker rows carry a state dot (green running, grey otherwise). Not done: a distinct "booting" colour, and separate sub-stages for install and launch (the iOS/Android client does boot, install and launch in one call, so they are reported as one BootingDevice stage).
+
+Done (P3):
+
+- `Designer.Shell/Devices/DeviceManagement`: optional provider capabilities `IDeviceManagement` (start/stop/delete), `IDeviceCreation` (models and runtimes, create) and `IExternalDeviceCreator` (Android opens its own AVD window). `IosSimulatorProvider` implements the first two through simctl; `AndroidDeviceProvider` implements start/stop/delete through the emulator, adb and avdmanager and fails closed: a running or unidentifiable emulator is never deleted, and an unknown state is reported as Unknown.
+- `DeviceManagerModel` (window-free, unit-tested): rows with per-device actions, routing, refresh after every action.
+- `Designer.Presentation/DeviceManagerDialog`: the dialog (list with state, Start / Stop / Delete with confirmation, Hide / Show, "New iOS Simulator" form offering only runtimes that support the chosen model, the Android creator button, environment strip, 5 s poll). Opened from the picker's "Manage devices...".
+- Hidden devices are not selectable anywhere: the MAUI view re-derives its lists when devices or preferences change, falls back to the project default when the current target is hidden or deleted, and DevFlow refuses a switch to a hidden device by name.
+- Found by running the real tools: simulators the user named themselves were dropped (family was decided by name prefix; now by device type), and a model newer than the runtime cannot be created ("Incompatible device"), so the form filters by the runtime's supported types.
+
+Done (P4, partial):
+
+- macOS "Window size" picker (Default 390 x 844, 1024 x 768, 1280 x 800, 1440 x 900, Custom...), remembered per project, applied once per connection (`MAUIDesigner.Preview/WindowSizes`, unit-tested; `od.maui-designer.window-size`). The generic Phone/Tablet/Desktop presets are hidden for every MAUI target.
+- Dropped / future: size-class badge, font scale and locale (kept as extension points, not built).
+
+Verification status: macOS, iOS simulator (including a mid-start switch back to macOS) and Device Manager journeys pass against the real tools. The Android emulator journey could not be re-verified at the end of this work: the 2 GB test AVD became starved (APK install took minutes), so it is unverified for the later commits, though the first load path does not touch the new logic.
 
 Deviations from the sections above, found while building:
 
 - The shared canvas already has Zoom/Fit (`DesignerCanvasCapabilities.Zoom|Fit`), so no new Zoom control is needed; the P4 "Zoom" item is dropped.
 - The picker uses section headers (macOS / iOS · iPhone / ...) rather than platform tabs; tabs can follow if the list is still long.
-- Hidden devices are filtered in the data layer; there is no UI to hide/unhide until the Device Manager (P3).
+- The dialog does not offer "reset host" (reinstall the design host app on a device); a restart of the preview does that.
 
 ## 8. Phasing
 
