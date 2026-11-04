@@ -30,10 +30,10 @@ public sealed class MauiIosSimulatorSurfaceHostClient : IDesignHostClient,
     IDesignHostPropertyReset, IDesignHostEventBinding, IDesignHostBounds, IDesignHostHitTesting,
     IDesignHostTheme, IDesignHostCapabilities, IDesignHostClipboard, IDesignHostDesignSize
 {
-    readonly IosSimulatorConnection connection;
+    readonly IosSimulatorHostProcess connection;
     readonly DesignerDocumentRpcClient document;
 
-    MauiIosSimulatorSurfaceHostClient(IosSimulatorConnection connection, string documentId)
+    MauiIosSimulatorSurfaceHostClient(IosSimulatorHostProcess connection, string documentId)
     {
         this.connection = connection;
         DocumentId = documentId;
@@ -74,13 +74,12 @@ public sealed class MauiIosSimulatorSurfaceHostClient : IDesignHostClient,
         if (!Directory.Exists(hostBundlePath))
             throw new FileNotFoundException("The iOS MAUI design host is not installed next to the addin (expected Host/MAUIDesigner.Host.iOS.app).", hostBundlePath);
 
-        string bundleId = ReadBundleId(hostBundlePath);
+        string bundleId = IosSimulatorHostProcess.ReadBundleId(hostBundlePath, "com.lextudio.mauidesigner.host.ios");
         udid = string.IsNullOrWhiteSpace(udid) ? DefaultSimulatorUdid() : udid;
-        Report("Preparing simulator " + udid + " for " + bundleId);
-        await RunSimctlAsync(new[] { "bootstatus", udid, "-b" }, "bootstatus", cancellationToken);
-        await RunSimctlAsync(new[] { "install", udid, hostBundlePath }, "install", cancellationToken);
+        Console.Error.WriteLine("[iOS host] Preparing simulator " + udid + " for " + bundleId);
+        await IosSimulatorHostProcess.PrepareAsync(udid, hostBundlePath, cancellationToken);
 
-        var connection = new IosSimulatorConnection(hostBundlePath, udid, bundleId);
+        var connection = new IosSimulatorHostProcess(hostBundlePath, udid, bundleId, "MAUI");
         await connection.StartConnectionAsync(cancellationToken);
         return new MauiIosSimulatorSurfaceHostClient(connection, documentId);
     }
@@ -201,32 +200,6 @@ public sealed class MauiIosSimulatorSurfaceHostClient : IDesignHostClient,
         return identity;
     }
 
-    /// <summary>Reads the CFBundleIdentifier of a built app bundle.</summary>
-    static string ReadBundleId(string appBundlePath)
-    {
-        var plist = Path.Combine(appBundlePath, "Info.plist");
-        if (File.Exists(plist))
-        {
-            // The generated plist is XML; a substring read keeps this dependency-free.
-            string xml = File.ReadAllText(plist);
-            const string key = "<key>CFBundleIdentifier</key>";
-            int i = xml.IndexOf(key, StringComparison.Ordinal);
-            if (i >= 0)
-            {
-                int valueStart = xml.IndexOf("<string>", i, StringComparison.Ordinal);
-                if (valueStart >= 0)
-                {
-                    valueStart += "<string>".Length;
-                    int valueEnd = xml.IndexOf("</string>", valueStart, StringComparison.Ordinal);
-                    if (valueEnd > valueStart)
-                        return xml.Substring(valueStart, valueEnd - valueStart).Trim();
-                }
-            }
-        }
-
-        return "com.lextudio.mauidesigner.host.ios";
-    }
-
     /// <summary>The device the preview picker would choose when none is named: a booted iPhone,
     /// else the newest iPhone. The environment override still wins, for scripted runs.</summary>
     static string DefaultSimulatorUdid()
@@ -238,131 +211,5 @@ public sealed class MauiIosSimulatorSurfaceHostClient : IDesignHostClient,
         var target = PreviewTargetPolicy.ProjectDefault(iosAvailable: true, androidAvailable: false, devices, []);
         return target.Device?.Udid
             ?? throw new InvalidOperationException("No iPhone or iPad simulator is available. Install one with Xcode's Settings > Components.");
-    }
-
-    static async Task RunSimctlAsync(string[] args, string operation, CancellationToken cancellationToken)
-    {
-        var startInfo = new ProcessStartInfo("/usr/bin/xcrun", "simctl " + string.Join(" ", args.Select(a => a.Contains(' ') ? "\"" + a + "\"" : a)))
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-        using var process = Process.Start(startInfo)
-            ?? throw new InvalidOperationException("xcrun simctl could not be started.");
-
-        string stdout = await process.StandardOutput.ReadToEndAsync(cancellationToken);
-        string stderr = await process.StandardError.ReadToEndAsync(cancellationToken);
-        await process.WaitForExitAsync(cancellationToken);
-        if (process.ExitCode != 0)
-            throw new InvalidOperationException($"simctl {operation} failed (exit {process.ExitCode}).{Environment.NewLine}{stdout}{stderr}");
-    }
-
-    static string RunXcrun(string[] args)
-    {
-        var startInfo = new ProcessStartInfo("/usr/bin/xcrun", "simctl " + string.Join(" ", args))
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-        using var process = Process.Start(startInfo)
-            ?? throw new InvalidOperationException("xcrun simctl could not be started.");
-        string stdout = process.StandardOutput.ReadToEnd();
-        string stderr = process.StandardError.ReadToEnd();
-        process.WaitForExit();
-        if (process.ExitCode != 0)
-            throw new InvalidOperationException($"simctl {string.Join(' ', args)} failed (exit {process.ExitCode}).{Environment.NewLine}{stderr}");
-
-        return stdout;
-    }
-
-    static void Report(string message) => Console.Error.WriteLine("[iOS host] " + message);
-
-    sealed class IosSimulatorConnection : DesignerHostProcessClient
-    {
-        readonly string hostBundlePath;
-        readonly string udid;
-        readonly string bundleId;
-        readonly string scriptPath;
-
-        public IosSimulatorConnection(string hostBundlePath, string udid, string bundleId)
-        {
-            this.hostBundlePath = Path.Combine(hostBundlePath, Path.GetFileNameWithoutExtension(hostBundlePath));
-            this.udid = udid;
-            this.bundleId = bundleId;
-            scriptPath = Path.Combine(Path.GetTempPath(), "maui-ios-host-" + Guid.NewGuid().ToString("N") + ".sh");
-        }
-
-        public Task StartConnectionAsync(CancellationToken cancellationToken) => StartAsync(cancellationToken);
-
-        // Only feeds the base class's existence check; the app is launched by the script below.
-        protected override string GetChildDllPath() => hostBundlePath;
-
-        protected override string? DotnetHostPath => "/bin/sh";
-
-        /// <summary>
-        /// Xcode 27's <c>simctl launch --console</c> returns as soon as the app is launched, so it
-        /// cannot represent the child's lifetime (the base class treated that early exit as a
-        /// crash). The script launches the app, reads the pid simctl prints and waits on it; a
-        /// simulated app is a host process, so <c>kill -0</c> answers directly.
-        /// </summary>
-        protected override string BuildCommandLine(string childDll, int port, string token)
-        {
-            string script = $$"""
-                set -e
-                /usr/bin/xcrun simctl launch --terminate-running-process {{udid}} {{bundleId}} --port {{port}} --token {{token}}
-                # simctl's printed pid is not the app's process id (Xcode 27), so the lifetime is
-                # watched by matching this attempt's own port/token in the host process list - and
-                # the app takes a moment to appear, so wait for it before waiting for it to go.
-                MATCH="--port {{port}} --token {{token}}"
-                i=0
-                while [ $i -lt 40 ]; do
-                  if /bin/ps -Ao command 2>/dev/null | /usr/bin/grep -q -- "$MATCH"; then break; fi
-                  i=$((i+1)); sleep 1
-                done
-                if ! /bin/ps -Ao command 2>/dev/null | /usr/bin/grep -q -- "$MATCH"; then
-                  echo "MAUIDesigner.Host.iOS: not running" >&2
-                  exit 1
-                fi
-                while /bin/ps -Ao command 2>/dev/null | /usr/bin/grep -q -- "$MATCH"; do sleep 2; done
-                """;
-            File.WriteAllText(scriptPath, script.Replace("\r\n", "\n"));
-            return scriptPath;
-        }
-
-        protected override TimeSpan HandshakeTimeout => TimeSpan.FromSeconds(120);
-
-        protected override async Task OnConnectedAsync(JsonRpc rpc, string token, CancellationToken cancellationToken)
-        {
-            var handshake = await rpc.InvokeWithParameterObjectAsync<HostHandshake>("initialize",
-                new { token, protocolVersion = DesignerProtocol.Version, sessionId = SessionId }, cancellationToken)
-                .WaitAsync(HandshakeTimeout, cancellationToken).ConfigureAwait(false);
-            if (handshake.ProtocolVersion != DesignerProtocol.Version)
-                throw new InvalidDataException($"The iOS designer host speaks protocol {handshake.ProtocolVersion}; this build expects {DesignerProtocol.Version}.");
-            if (handshake.SessionId != SessionId)
-                throw new InvalidDataException("The iOS designer host did not echo the expected session id.");
-            // The tracked process is the launch/watch script, not the app: the token is the identity check.
-        }
-
-        /// <summary>Kills the app inside the simulator; the launch/watch script then exits by itself.</summary>
-        public void TerminateSimulatedApp()
-        {
-            try
-            {
-                var startInfo = new ProcessStartInfo("/usr/bin/xcrun",
-                    $"simctl terminate {udid} {bundleId}")
-                {
-                    UseShellExecute = false,
-                    RedirectStandardError = true,
-                };
-                using var process = Process.Start(startInfo);
-                process?.WaitForExit(5000);
-            }
-            catch (Exception)
-            {
-                // Best effort: the simulator may be down already.
-            }
-        }
     }
 }
