@@ -77,6 +77,18 @@ public static class MauiDesignerDevFlowActions
         children = node.Children.Select(Tree).ToArray(),
     };
 
+    static object Session(MauiDesignerViewContent view)
+    {
+        var status = view.Session.Status;
+        return new
+        {
+            phase = status.Phase.ToString(),
+            stage = (status.FailedStage ?? status.Phase).ToString(),
+            reason = status.Reason,
+            elapsedMs = (long)status.Elapsed(DateTimeOffset.UtcNow).TotalMilliseconds,
+        };
+    }
+
     static string Describe(MauiDesignerViewContent view, DesignerSessionState? result = null)
     {
         var state = view.SessionState;
@@ -112,6 +124,10 @@ public static class MauiDesignerDevFlowActions
             host = MauiDesignerViewContent.LocateHostFor(view.DesignTarget),
             hostProcessId = view.HostProcessId,
             lastError = view.LastError,
+            session = Session(view),
+            devices = ICSharpCode.SharpDevelop.Designer.Devices.DeviceService.Default.Devices
+                .Select(d => new { d.Id, d.Name, platform = d.Platform.ToString(), state = d.State.ToString() })
+                .ToArray(),
             error = result?.Error,
             version = state?.Version,
             elements = MauiDesignerViewContent.CountElements(state?.Tree),

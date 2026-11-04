@@ -496,6 +496,20 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
     /// <summary>Why the designer is not usable, or null when it is.</summary>
     public string? LastError { get; private set; }
 
+    readonly DesignerSession designSession = new();
+
+    /// <summary>Where the connection to the preview host is (preflight .. ready, or failed/stale).</summary>
+    public DesignerSession Session => designSession;
+
+    /// <summary>Moves the session on and keeps the canvas message in step with it.</summary>
+    void EnterPhase(DesignerSessionPhase phase)
+    {
+        designSession.Enter(phase);
+        var text = DesignerSessionStatus.Describe(phase, previewTarget.DisplayName);
+        if (designSession.Status.InProgress)
+            SD.MainThread.InvokeIfRequired(() => surface.SetLoading(true, text));
+    }
+
     /// <summary>Completes when the most recent load or edit has reached the child (or failed).</summary>
     public Task Loaded { get; private set; } = Task.CompletedTask;
 
@@ -561,6 +575,8 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
             if (disposed || generation != loadGeneration || client == null)
                 return;
 
+            EnterPhase(DesignerSessionPhase.Rendering);
+
             var snapshot = CreateSnapshot(client.SessionId, text, ++documentVersion);
             var state = SessionState == null
                 ? await client.OpenAsync(snapshot)
@@ -572,6 +588,7 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
             lastLoadedText = text;
             if (state.Accepted)
             {
+                designSession.Enter(DesignerSessionPhase.Ready);
                 committedText = text;
                 Report(Path.GetFileName(PrimaryFileName) + ": " + CountElements(state.Tree) + " elements, "
                     + (state.Render == null
@@ -590,6 +607,7 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         catch (Exception exception)
         {
             LastError = exception.GetBaseException().Message;
+            designSession.Fail(LastError);
             Report("Could not load " + Path.GetFileName(PrimaryFileName) + ": " + LastError);
             var message = "The MAUI designer could not load this page: " + LastError;
             SD.MainThread.InvokeIfRequired(() => surface.ShowUnavailable(message));
@@ -602,6 +620,7 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
 
     async Task ConnectAsync()
     {
+        EnterPhase(DesignerSessionPhase.Preflight);
         var isIos = previewTarget.Platform == PreviewPlatform.IosSimulator;
         var isAndroid = previewTarget.Platform == PreviewPlatform.AndroidEmulator;
         var hostDll = LocateHostFor(isIos ? TargetIos : isAndroid ? TargetAndroid : TargetMac)
@@ -619,20 +638,21 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
             // The child never spawns directly: the client installs and launches it in the
             // simulator the picker names, and the connection arrives from inside it. A cold
             // simulator boot takes tens of seconds, so say which device is starting.
-            surface.SetLoading(true, "Starting " + previewTarget.DisplayName + "…");
+            EnterPhase(DesignerSessionPhase.BootingDevice);
             var ios = await MauiIosSimulatorSurfaceHostClient.StartAsync(
                 hostDll, PrimaryFileName.ToString(), previewTarget.Device?.Udid);
             started = ios;
         }
         else if (isAndroid)
         {
-            surface.SetLoading(true, "Starting " + previewTarget.DisplayName + "…");
+            EnterPhase(DesignerSessionPhase.BootingDevice);
             var droid = await MauiAndroidEmulatorSurfaceHostClient.StartAsync(
                 hostDll, PrimaryFileName.ToString(), previewTarget.AndroidEmulator);
             started = droid;
         }
         else
         {
+            EnterPhase(DesignerSessionPhase.LaunchingHost);
             started = await MauiSurfaceHostClient.StartAsync(hostDll, PrimaryFileName.ToString());
         }
         deviceSizeApplied = false;
@@ -681,6 +701,7 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         if (disposed || !ReferenceEquals(client, exited))
             return;
         LastError = "The MAUI design host exited; restarting it.";
+        designSession.Enter(DesignerSessionPhase.Stale);
         Report(LastError);
         client = null;
         connecting = null;
@@ -716,6 +737,7 @@ public sealed class MauiDesignerViewContent : AbstractViewContentHandlingLoadErr
         if (target.Key == previewTarget.Key)
             return SessionState;
 
+        designSession.Reset();
         previewTarget = target;
         previewTargetSource = remember ? PreviewTargetSource.Remembered : PreviewTargetSource.ExplicitSession;
         if (remember)

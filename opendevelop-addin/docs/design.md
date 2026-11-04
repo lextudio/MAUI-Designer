@@ -253,6 +253,12 @@ Done (P1 foundation):
 - `AndroidDeviceManager` add-in: `AndroidDeviceProvider` wraps `AvdManagerService`; registered at startup by `RegisterDeviceProviderCommand`.
 - MAUI add-in: consumes the shared service and control; the prototype copies were deleted. For device targets the canvas' generic size presets are hidden.
 
+Done (P2, partial):
+
+- `Designer.Shell/Devices/DesignerSession`: shared phase model (`DesignerSessionPhase`, `DesignerSessionStatus`, thread-safe `DesignerSession`), unit-tested.
+- MAUI add-in reports Preflight -> BootingDevice / LaunchingHost -> Rendering -> Ready, `Failed(stage, reason)` and `Stale` (host exit). The canvas loading message follows the phase; `od.maui-designer.status` has `session.{phase,stage,reason,elapsedMs}` and `devices[]`. The three integration journeys assert `session.phase == Ready`.
+- Not yet: the step-list overlay card with Cancel/Retry/Use macOS (needs canvas changes), preflight checks, device state dots. The iOS/Android client boots, installs and launches inside one call, so those sub-stages are not reported separately yet.
+
 Deviations from the sections above, found while building:
 
 - The shared canvas already has Zoom/Fit (`DesignerCanvasCapabilities.Zoom|Fit`), so no new Zoom control is needed; the P4 "Zoom" item is dropped.
