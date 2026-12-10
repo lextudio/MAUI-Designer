@@ -1,0 +1,34 @@
+<Project>
+  <!-- Where the designer protocol (OpenDevelop's MIT ICSharpCode.Designer.Remote / .Server) comes from. Two sources:
+         1. an installed OpenDevelop, when OpenDevelopHostBin names its application folder: the assemblies it carries in
+            DesignerProtocol/<tfm>/ for child hosts, so the host speaks exactly the protocol of that installation.
+            This is how the add-in package builds the hosts.
+         2. otherwise an OpenDevelop checkout at OpenDevelopRoot (or the OPENDEVELOP_ROOT environment variable).
+       A spawned child is its own application, so it must carry these assemblies itself. -->
+  <PropertyGroup>
+    <OpenDevelopHostBin Condition="'$(OpenDevelopHostBin)' != ''">$([MSBuild]::EnsureTrailingSlash('$(OpenDevelopHostBin)'))</OpenDevelopHostBin>
+    <OpenDevelopRoot Condition="'$(OpenDevelopRoot)' == ''">$(OPENDEVELOP_ROOT)</OpenDevelopRoot>
+    <OpenDevelopRoot Condition="'$(OpenDevelopRoot)' != ''">$([MSBuild]::EnsureTrailingSlash('$(OpenDevelopRoot)'))</OpenDevelopRoot>
+    <_DesignerProtocolDir Condition="'$(OpenDevelopHostBin)' != ''">$(OpenDevelopHostBin)DesignerProtocol/net10.0/</_DesignerProtocolDir>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(OpenDevelopHostBin)' != ''">
+    <Reference Include="ICSharpCode.Designer.Remote" HintPath="$(_DesignerProtocolDir)ICSharpCode.Designer.Remote.dll" />
+    <Reference Include="ICSharpCode.Designer.Server" HintPath="$(_DesignerProtocolDir)ICSharpCode.Designer.Server.dll" />
+    <!-- What the two assemblies need at run time, at the versions OpenDevelop was built with. -->
+    <PackageReference Include="StreamJsonRpc" Version="2.25.29" />
+    <PackageReference Include="MessagePack" Version="3.1.12" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(OpenDevelopHostBin)' == ''">
+    <ProjectReference Include="$(OpenDevelopRoot)src/Main/Designer/Designer.Remote/Designer.Remote.csproj" />
+    <ProjectReference Include="$(OpenDevelopRoot)src/Main/Designer/Designer.Server/Designer.Server.csproj" />
+    <PackageReference Include="StreamJsonRpc" Version="2.25.29" />
+  </ItemGroup>
+
+  <Target Name="ValidateDesignerProtocol" BeforeTargets="ResolveProjectReferences">
+    <Error Condition="'$(OpenDevelopHostBin)' != '' And !Exists('$(_DesignerProtocolDir)ICSharpCode.Designer.Server.dll')"
+           Text="The OpenDevelop at '$(OpenDevelopHostBin)' carries no designer protocol for net10.0 (DesignerProtocol/net10.0/)." />
+    <Error Condition="'$(OpenDevelopHostBin)' == '' And !Exists('$(OpenDevelopRoot)src/Main/Designer/Designer.Server/Designer.Server.csproj')"
+           Text="Set OpenDevelopHostBin to the application folder of an installed OpenDevelop, or OpenDevelopRoot (or the OPENDEVELOP_ROOT environment variable) to an OpenDevelop checkout." />
+  </Target>
+</Project>

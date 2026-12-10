@@ -14,14 +14,9 @@
     <RootNamespace>MAUIDesigner.Host</RootNamespace>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <OpenDevelopRoot Condition="'$(OpenDevelopRoot)' == ''">$(OPENDEVELOP_ROOT)</OpenDevelopRoot>
-    <OpenDevelopRoot>$([MSBuild]::EnsureTrailingSlash('$(OpenDevelopRoot)'))</OpenDevelopRoot>
+    <!-- The newest Xcode usually runs ahead of the macOS workload, whose version check then refuses to build. -->
+    <ValidateXcodeVersion>false</ValidateXcodeVersion>
   </PropertyGroup>
-
-  <Target Name="ValidateOpenDevelopRoot" BeforeTargets="ResolveProjectReferences">
-    <Error Condition="!Exists('$(OpenDevelopRoot)src/Main/Designer/Designer.Server/Designer.Server.csproj')"
-           Text="Point OpenDevelopRoot (or the OPENDEVELOP_ROOT environment variable) at an OpenDevelop checkout." />
-  </Target>
 
   <ItemGroup>
     <!-- Pinned: the AppKit backend is experimental, so an upgrade is a compatibility test event. -->
@@ -30,10 +25,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- A spawned child is its own application: it must carry Designer.Remote/Server itself. -->
-    <ProjectReference Include="$(OpenDevelopRoot)src/Main/Designer/Designer.Server/Designer.Server.csproj" />
-    <ProjectReference Include="$(OpenDevelopRoot)src/Main/Designer/Designer.Remote/Designer.Remote.csproj" />
     <ProjectReference Include="..\MAUIDesigner.Ddp\MAUIDesigner.Ddp.csproj" />
   </ItemGroup>
+
+  <Import Project="..\OpenDevelopProtocol.targets" />
 
 </Project>

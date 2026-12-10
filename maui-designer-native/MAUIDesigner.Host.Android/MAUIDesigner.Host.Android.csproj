@@ -24,22 +24,13 @@
          self-contained in every configuration. -->
     <AndroidFastDeploymentType>None</AndroidFastDeploymentType>
     <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
-    <OpenDevelopRoot Condition="'$(OpenDevelopRoot)' == ''">$(OPENDEVELOP_ROOT)</OpenDevelopRoot>
-    <OpenDevelopRoot>$([MSBuild]::EnsureTrailingSlash('$(OpenDevelopRoot)'))</OpenDevelopRoot>
   </PropertyGroup>
-
-  <Target Name="ValidateOpenDevelopRoot" BeforeTargets="ResolveProjectReferences">
-    <Error Condition="!Exists('$(OpenDevelopRoot)src/Main/Designer/Designer.Server/Designer.Server.csproj')"
-           Text="Point OpenDevelopRoot (or the OPENDEVELOP_ROOT environment variable) at an OpenDevelop checkout." />
-  </Target>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Maui.Controls" Version="10.0.41" />
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="$(OpenDevelopRoot)src/Main/Designer/Designer.Server/Designer.Server.csproj" />
-    <ProjectReference Include="$(OpenDevelopRoot)src/Main/Designer/Designer.Remote/Designer.Remote.csproj" />
     <ProjectReference Include="..\MAUIDesigner.Ddp\MAUIDesigner.Ddp.csproj" />
   </ItemGroup>
 
@@ -48,5 +39,7 @@
     <Compile Include="..\MAUIDesigner.Host\MauiReflectionTypeCatalog.cs" />
     <AndroidResource Include="res\values\styles.xml" />
   </ItemGroup>
+
+  <Import Project="..\OpenDevelopProtocol.targets" />
 
 </Project>

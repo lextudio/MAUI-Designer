@@ -16,25 +16,16 @@
     <RootNamespace>MAUIDesigner.Host.iOS</RootNamespace>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <OpenDevelopRoot Condition="'$(OpenDevelopRoot)' == ''">$(OPENDEVELOP_ROOT)</OpenDevelopRoot>
-    <OpenDevelopRoot>$([MSBuild]::EnsureTrailingSlash('$(OpenDevelopRoot)'))</OpenDevelopRoot>
     <!-- Xcode 27 runs here; the installed macOS/iOS workloads (26.5.x) predate it and fail
          _ValidateXcodeVersion. Same bypass as the macOS host until the workloads catch up. -->
     <ValidateXcodeVersion>false</ValidateXcodeVersion>
   </PropertyGroup>
-
-  <Target Name="ValidateOpenDevelopRoot" BeforeTargets="ResolveProjectReferences">
-    <Error Condition="!Exists('$(OpenDevelopRoot)src/Main/Designer/Designer.Server/Designer.Server.csproj')"
-           Text="Point OpenDevelopRoot (or the OPENDEVELOP_ROOT environment variable) at an OpenDevelop checkout." />
-  </Target>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Maui.Controls" Version="10.0.41" />
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="$(OpenDevelopRoot)src/Main/Designer/Designer.Server/Designer.Server.csproj" />
-    <ProjectReference Include="$(OpenDevelopRoot)src/Main/Designer/Designer.Remote/Designer.Remote.csproj" />
     <ProjectReference Include="..\MAUIDesigner.Ddp\MAUIDesigner.Ddp.csproj" />
   </ItemGroup>
 
@@ -43,5 +34,7 @@
          exactly as the Ddp service is shared with the macOS host. -->
     <Compile Include="..\MAUIDesigner.Host\MauiReflectionTypeCatalog.cs" />
   </ItemGroup>
+
+  <Import Project="..\OpenDevelopProtocol.targets" />
 
 </Project>
